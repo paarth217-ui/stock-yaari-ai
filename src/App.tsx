@@ -1,0 +1,886 @@
+import { useEffect, useState } from "react";
+import { StockData, MarketSummary, AIAnalysis, Holding, PaperTransaction, AISignalLog, EquityCurvePoint } from "./types";
+import MarketIndicesHeader from "./components/MarketIndicesHeader";
+import TopGainersDiscovery from "./components/TopGainersDiscovery";
+import StockDetailsCard from "./components/StockDetailsCard";
+import AIAnalystAdvisor from "./components/AIAnalystAdvisor";
+import WatchlistManager from "./components/WatchlistManager";
+import MomentumDashboard from "./components/MomentumDashboard";
+import StockSearchBar from "./components/StockSearchBar";
+import PaperTradingCockpit from "./components/PaperTradingCockpit";
+import { AlertTriangle, BarChart3, BriefcaseBusiness, X, Zap } from "lucide-react";
+
+const INITIAL_WATCHLIST = ["HINDCOPPER.NS", "STLTECH.NS", "ADANIENT.NS", "RELIANCE.NS", "TCS.NS"];
+
+function readStoredValue<T>(key: string, fallback: T): T {
+  try {
+    const saved = localStorage.getItem(key);
+    return saved ? JSON.parse(saved) as T : fallback;
+  } catch {
+    localStorage.removeItem(key);
+    return fallback;
+  }
+}
+
+export default function App() {
+  const [watchlist, setWatchlist] = useState<string[]>(() => {
+    return readStoredValue("stock_yaari_watchlist", INITIAL_WATCHLIST);
+  });
+
+  // Paper Trading Core State Setup
+  const [paperBalance, setPaperBalance] = useState<number>(() => {
+    const saved = localStorage.getItem("stock_yaari_paper_balance");
+    return saved ? parseFloat(saved) : 5000;
+  });
+
+  const [paperHoldings, setPaperHoldings] = useState<Holding[]>(() => {
+    return readStoredValue("stock_yaari_paper_holdings", []);
+  });
+
+  const [paperTransactions, setPaperTransactions] = useState<PaperTransaction[]>(() => {
+    return readStoredValue("stock_yaari_paper_txs", []);
+  });
+
+  const [paperSignals, setPaperSignals] = useState<AISignalLog[]>(() => {
+    return readStoredValue("stock_yaari_paper_signals", []);
+  });
+
+  const [paperEquityHistory, setPaperEquityHistory] = useState<EquityCurvePoint[]>(() => {
+    return readStoredValue("stock_yaari_paper_equity", [{
+      date: new Date().toISOString().split('T')[0], 
+      value: 5000, 
+      description: "Initial Account Balance" 
+    }]);
+  });
+
+  const [paperLastCreditDate, setPaperLastCreditDate] = useState<string>(() => {
+    return localStorage.getItem("stock_yaari_last_credit_date") || "";
+  });
+
+  const [paperTotalCashReceived, setPaperTotalCashReceived] = useState<number>(() => {
+    const saved = localStorage.getItem("stock_yaari_total_cash_received");
+    return saved ? parseFloat(saved) : 5000;
+  });
+
+  const [activeView, setActiveView] = useState<"MARKETS" | "PORTFOLIO">("MARKETS");
+  
+  // Trade Modal UI state
+  const [tradeModalOpen, setTradeModalOpen] = useState(false);
+  const [tradeModalTicker, setTradeModalTicker] = useState("");
+  const [tradeModalPrice, setTradeModalPrice] = useState(0);
+  const [tradeMode, setTradeMode] = useState<"QTY" | "AMOUNT">("QTY");
+  const [tradeQtyInput, setTradeQtyInput] = useState("1");
+  const [tradeAmountInput, setTradeAmountInput] = useState("");
+
+  const [selectedTicker, setSelectedTicker] = useState<string>("HINDCOPPER.NS");
+  const [stocksData, setStocksData] = useState<StockData[]>([]);
+  const [marketSummary, setMarketSummary] = useState<MarketSummary | null>(null);
+  
+  // Storage for completed AI reports to prevent duplicate API hits
+  const [analysisReports, setAnalysisReports] = useState<Record<string, AIAnalysis>>({});
+
+  const [loadingStocks, setLoadingStocks] = useState(true);
+  const [loadingIndices, setLoadingIndices] = useState(true);
+  const [loadingAI, setLoadingAI] = useState(false);
+  const [errorStatus, setErrorStatus] = useState<string | null>(null);
+
+  // Sync Paper Trading Core to localStorage
+  useEffect(() => {
+    localStorage.setItem("stock_yaari_paper_balance", paperBalance.toString());
+  }, [paperBalance]);
+
+  useEffect(() => {
+    localStorage.setItem("stock_yaari_paper_holdings", JSON.stringify(paperHoldings));
+  }, [paperHoldings]);
+
+  useEffect(() => {
+    localStorage.setItem("stock_yaari_paper_txs", JSON.stringify(paperTransactions));
+  }, [paperTransactions]);
+
+  useEffect(() => {
+    localStorage.setItem("stock_yaari_paper_signals", JSON.stringify(paperSignals));
+  }, [paperSignals]);
+
+  useEffect(() => {
+    localStorage.setItem("stock_yaari_paper_equity", JSON.stringify(paperEquityHistory));
+  }, [paperEquityHistory]);
+
+  useEffect(() => {
+    localStorage.setItem("stock_yaari_last_credit_date", paperLastCreditDate);
+  }, [paperLastCreditDate]);
+
+  useEffect(() => {
+    localStorage.setItem("stock_yaari_total_cash_received", paperTotalCashReceived.toString());
+  }, [paperTotalCashReceived]);
+
+  // Sync Watchlist to localStorage
+  useEffect(() => {
+    localStorage.setItem("stock_yaari_watchlist", JSON.stringify(watchlist));
+  }, [watchlist]);
+
+  // Fetch index indices (Nifty, Sensex, Copper)
+  const fetchMarketIndices = async () => {
+    try {
+      setLoadingIndices(true);
+      const res = await fetch("/api/market-status");
+      if (!res.ok) throw new Error("Index response not healthy");
+      const data = await res.json();
+      setMarketSummary(data);
+    } catch (err) {
+      console.warn("Market index retrieval warning:", err);
+    } finally {
+      setLoadingIndices(false);
+    }
+  };
+
+  // Fetch main monitored stock statistics from Express backend
+  const fetchStocksStats = async (activeList: string[], isSilent = false) => {
+    if (activeList.length === 0) {
+      setStocksData([]);
+      setLoadingStocks(false);
+      return;
+    }
+
+    try {
+      if (!isSilent) setLoadingStocks(true);
+      setErrorStatus(null);
+      
+      const query = activeList.join(",");
+      const res = await fetch(`/api/stocks?tickers=${encodeURIComponent(query)}`);
+      if (!res.ok) throw new Error("Stats endpoint failed");
+      const data: StockData[] = await res.json();
+      setStocksData(data);
+    } catch (err) {
+      console.error("Error retrieving stock details:", err);
+      setErrorStatus("Failed to synchronize NSE stock feeds. Operating with mock backup pipeline.");
+    } finally {
+      setLoadingStocks(false);
+    }
+  };
+
+  // Trigger Senior Quantitative Analyst generative prediction report
+  const triggerAIAnalysis = async (ticker: string) => {
+    const stock = stocksData.find(s => s.ticker === ticker);
+    if (!stock) return;
+
+    try {
+      setLoadingAI(true);
+      const res = await fetch("/api/analyze", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          ticker: stock.ticker,
+          currentPrice: stock.currentPrice,
+          sma20: stock.sma20,
+          volume: stock.volume,
+          avgVolume20: stock.avgVolume20,
+          rsi: stock.rsi,
+          isBreakout: stock.isBreakout,
+          changePercent: stock.changePercent,
+          sector: stock.sector
+        })
+      });
+
+      if (!res.ok) throw new Error("Analysis failed");
+      const report: AIAnalysis & { apiUsed: string } = await res.json();
+      
+      setAnalysisReports(prev => ({
+        ...prev,
+        [ticker]: report
+      }));
+
+      // Automatically capture AI-generated BUY signals in history
+      if (report.action === "BUY") {
+        setPaperSignals(prev => {
+          const today = new Date().toISOString().split('T')[0];
+          const exists = prev.some(s => s.ticker === ticker && s.date === today);
+          if (exists) return prev;
+          return [...prev, {
+            id: `sig-${Date.now()}`,
+            ticker: ticker,
+            date: today,
+            score: report.confidence,
+            recommendation: "BUY",
+            priceAtSignal: stock.currentPrice
+          }];
+        });
+      }
+    } catch (err) {
+      console.error("Analysis generation failure:", err);
+    } finally {
+      setLoadingAI(false);
+    }
+  };
+
+  const [searchedTickers, setSearchedTickers] = useState<string[]>([]);
+  const [searchError, setSearchError] = useState<string | null>(null);
+
+  // Helper to compile the flat, unique active list of tickers to sync
+  const getQueryTickersList = (currentWatchlist: string[], currentSearched: string[], currentSelected: string, currentHoldings: Holding[]) => {
+    const holdingsTickers = (currentHoldings || []).map(h => h.ticker);
+    const combined = [...currentWatchlist, ...currentSearched, ...holdingsTickers];
+    if (currentSelected && !combined.includes(currentSelected)) {
+      combined.push(currentSelected);
+    }
+    return Array.from(new Set(combined));
+  };
+
+  // Initial Boot loader
+  useEffect(() => {
+    const getLocalTodayString = () => {
+      const d = new Date();
+      const year = d.getFullYear();
+      const month = String(d.getMonth() + 1).padStart(2, '0');
+      const date = String(d.getDate()).padStart(2, '0');
+      return `${year}-${month}-${date}`;
+    };
+
+    const getDatesBetween = (startStr: string, endStr: string): string[] => {
+      const dates: string[] = [];
+      const start = new Date(startStr + "T00:00:00");
+      const end = new Date(endStr + "T00:00:00");
+      
+      const current = new Date(start);
+      current.setDate(current.getDate() + 1);
+      
+      while (current <= end) {
+        dates.push(current.toISOString().split("T")[0]);
+        current.setDate(current.getDate() + 1);
+      }
+      return dates;
+    };
+
+    const formatCreditDate = (dateStr: string) => {
+      const [year, month, day] = dateStr.split('-');
+      const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+      const mName = months[parseInt(month, 10) - 1];
+      return `${day.padStart(2, '0')}-${mName}-${year}`;
+    };
+
+    const todayStr = getLocalTodayString();
+    const lastCredit = localStorage.getItem("stock_yaari_last_credit_date");
+
+    if (!lastCredit) {
+      setPaperLastCreditDate(todayStr);
+      localStorage.setItem("stock_yaari_last_credit_date", todayStr);
+      if (!localStorage.getItem("stock_yaari_total_cash_received")) {
+        setPaperTotalCashReceived(5000);
+        localStorage.setItem("stock_yaari_total_cash_received", "5000");
+      }
+    } else if (lastCredit !== todayStr) {
+      const missedDates = getDatesBetween(lastCredit, todayStr);
+      if (missedDates.length > 0) {
+        const addedCash = missedDates.length * 5000;
+        
+        // Generate daily credit transaction records
+        const newCreditTxs: PaperTransaction[] = missedDates.map((dayStr, idx) => ({
+          id: `tx-credit-${dayStr}-${Date.now()}-${idx}`,
+          type: "DAILY_CREDIT",
+          ticker: "CASH",
+          name: "Daily Paper Allowance",
+          quantity: 1,
+          price: 5000,
+          value: 5000,
+          date: `12:00 AM | ${formatCreditDate(dayStr)}`
+        }));
+
+        setPaperTransactions(prev => [...prev, ...newCreditTxs]);
+        setPaperBalance(prev => prev + addedCash);
+        setPaperTotalCashReceived(prev => prev + addedCash);
+
+        // Add each missed day's credit step-by-step to the equity history graph
+        setPaperEquityHistory(prev => {
+          let updatedHistory = [...prev];
+          let currentRunningVal = prev.length > 0 ? prev[prev.length - 1].value : 5000;
+
+          missedDates.forEach((dayStr) => {
+            currentRunningVal += 5000;
+            updatedHistory.push({
+              date: dayStr,
+              value: parseFloat(currentRunningVal.toFixed(2)),
+              description: `Daily credit allowance of ₹5,000`
+            });
+          });
+          return updatedHistory;
+        });
+
+        setPaperLastCreditDate(todayStr);
+        localStorage.setItem("stock_yaari_last_credit_date", todayStr);
+      }
+    }
+
+    fetchMarketIndices();
+    const initList = getQueryTickersList(watchlist, searchedTickers, selectedTicker, paperHoldings);
+    fetchStocksStats(initList);
+  }, []);
+
+  // Sync quotes if watchlist or searched collection modifications occur
+  useEffect(() => {
+    const listToFetch = getQueryTickersList(watchlist, searchedTickers, selectedTicker, paperHoldings);
+    fetchStocksStats(listToFetch, true);
+    
+    // Auto fallback current focused ticker if it has been fully removed from both lists
+    if (watchlist.length > 0 && !watchlist.includes(selectedTicker) && !searchedTickers.includes(selectedTicker)) {
+      setSelectedTicker(watchlist[0]);
+    }
+  }, [watchlist, searchedTickers, paperHoldings]);
+
+  // Master manual refresh controller
+  const handleMasterRefresh = async () => {
+    fetchMarketIndices();
+    const l = getQueryTickersList(watchlist, searchedTickers, selectedTicker, paperHoldings);
+    await fetchStocksStats(l, false);
+  };
+
+  // Select searched/autocomplete stock helper
+  const handleSelectSearchedTicker = async (ticker: string) => {
+    setSearchError(null);
+    if (!searchedTickers.includes(ticker) && !watchlist.includes(ticker)) {
+      setSearchedTickers(prev => [...prev, ticker]);
+    }
+    setSelectedTicker(ticker);
+
+    // Warm-fetch details immediately if not loaded in stocksData yet
+    const loaded = stocksData.some(s => s.ticker === ticker);
+    if (!loaded) {
+      const activeList = getQueryTickersList(watchlist, [...searchedTickers, ticker], ticker, paperHoldings);
+      await fetchStocksStats(activeList, false);
+    }
+  };
+
+  // Addition of custom ticker format
+  const handleAddTicker = (ticker: string) => {
+    setSearchedTickers(prev => prev.filter(t => t !== ticker));
+    setWatchlist(prev => prev.includes(ticker) ? prev : [...prev, ticker]);
+    setSelectedTicker(ticker);
+  };
+
+  // Focus stock scanner helper
+  const handleFocusStockFromScanner = (ticker: string) => {
+    setSearchedTickers(prev => prev.filter(t => t !== ticker));
+    setWatchlist(prev => prev.includes(ticker) ? prev : [...prev, ticker]);
+    setSelectedTicker(ticker);
+  };
+
+  // Click removal of ticker format
+  const handleRemoveTicker = (ticker: string) => {
+    setWatchlist(prev => prev.filter(t => t !== ticker));
+    if (!searchedTickers.includes(ticker)) {
+      setSearchedTickers(prev => [...prev, ticker]);
+    }
+  };
+
+  // Open buy modal
+  const handleOpenPaperBuy = (ticker: string, price: number) => {
+    setTradeModalTicker(ticker);
+    setTradeModalPrice(price);
+    setTradeQtyInput("1");
+    setTradeAmountInput(price.toFixed(2));
+    setTradeMode("QTY");
+    setTradeModalOpen(true);
+  };
+
+  // Buy stock execution
+  const executeBuyStock = (ticker: string, quantity: number, price: number) => {
+    const cost = quantity * price;
+    if (cost > paperBalance) {
+      alert("Insufficient virtual cash balance to complete purchase!");
+      return;
+    }
+
+    const stockObj = stocksData.find(s => s.ticker === ticker);
+    const name = stockObj ? stockObj.name : ticker.split(".")[0];
+
+    // Deduct cash balance
+    setPaperBalance(prev => prev - cost);
+
+    // Create a new transaction log
+    const newTx: PaperTransaction = {
+      id: `tx-${Date.now()}`,
+      type: "BUY",
+      ticker,
+      name,
+      quantity,
+      price,
+      value: cost,
+      date: new Date().toISOString().split('T')[0]
+    };
+    setPaperTransactions(prev => [...prev, newTx]);
+
+    // Update Holdings
+    setPaperHoldings(prev => {
+      const existingIdx = prev.findIndex(h => h.ticker === ticker);
+      if (existingIdx !== -1) {
+        const existing = prev[existingIdx];
+        const newQty = existing.quantity + quantity;
+        const newAvg = ((existing.quantity * existing.averageBuyPrice) + (quantity * price)) / newQty;
+        const updated = [...prev];
+        updated[existingIdx] = {
+          ...existing,
+          quantity: newQty,
+          averageBuyPrice: parseFloat(newAvg.toFixed(4))
+        };
+        return updated;
+      } else {
+        return [...prev, {
+          ticker,
+          name,
+          quantity,
+          averageBuyPrice: price,
+          buyDate: new Date().toISOString().split('T')[0]
+        }];
+      }
+    });
+
+    // Save equity curve checkpoint value
+    const currentPortfolioValueBeforeBuy = paperHoldings.reduce((sum, h) => {
+      const freshPrice = h.ticker === ticker ? price : (stocksData.find(s => s.ticker === h.ticker)?.currentPrice ?? h.averageBuyPrice);
+      const qty = h.quantity;
+      return sum + (qty * freshPrice);
+    }, 0);
+    const newTotalAccount = (paperBalance - cost) + currentPortfolioValueBeforeBuy + cost; // Net remains stable on buy, but record point
+    
+    setPaperEquityHistory(prev => [
+      ...prev,
+      {
+        date: new Date().toISOString().split('T')[0],
+        value: parseFloat(newTotalAccount.toFixed(2)),
+        description: `Bought ${quantity} shares of ${ticker}`
+      }
+    ]);
+
+    setTradeModalOpen(false);
+  };
+
+  // Sell Position execution
+  const executeSellStock = (ticker: string, quantity: number, price: number) => {
+    const targetIdx = paperHoldings.findIndex(h => h.ticker === ticker);
+    if (targetIdx === -1) return;
+
+    const holding = paperHoldings[targetIdx];
+    if (quantity > holding.quantity) return;
+
+    const revenue = quantity * price;
+
+    // Refund Cash
+    setPaperBalance(prev => prev + revenue);
+
+    // Create a new transaction log
+    const newTx: PaperTransaction = {
+      id: `tx-${Date.now()}`,
+      type: "SELL",
+      ticker,
+      name: holding.name,
+      quantity,
+      price,
+      value: revenue,
+      date: new Date().toISOString().split('T')[0]
+    };
+    setPaperTransactions(prev => [...prev, newTx]);
+
+    // Update Holdings
+    setPaperHoldings(prev => {
+      const updated = [...prev];
+      const target = updated[targetIdx];
+      if (quantity === target.quantity) {
+        updated.splice(targetIdx, 1);
+      } else {
+        updated[targetIdx] = {
+          ...target,
+          quantity: target.quantity - quantity
+        };
+      }
+      return updated;
+    });
+
+    // Save equity curve checkpoint value to keep history accurate
+    const outstandingVal = (paperHoldings.reduce((sum, h) => {
+      const freshPrice = h.ticker === ticker ? price : (stocksData.find(s => s.ticker === h.ticker)?.currentPrice ?? h.averageBuyPrice);
+      const qty = h.ticker === ticker ? (h.quantity - quantity) : h.quantity;
+      return sum + (qty * freshPrice);
+    }, 0));
+    const newTotalAccount = (paperBalance + revenue) + outstandingVal;
+
+    setPaperEquityHistory(prev => [
+      ...prev,
+      {
+        date: new Date().toISOString().split('T')[0],
+        value: parseFloat(newTotalAccount.toFixed(2)),
+        description: `Sold ${quantity} shares of ${ticker}`
+      }
+    ]);
+  };
+
+  // Reset entire Portfolio handler
+  const handleResetPortfolio = () => {
+    const getLocalTodayString = () => {
+      const d = new Date();
+      const year = d.getFullYear();
+      const month = String(d.getMonth() + 1).padStart(2, '0');
+      const date = String(d.getDate()).padStart(2, '0');
+      return `${year}-${month}-${date}`;
+    };
+    const todayStr = getLocalTodayString();
+
+    setPaperBalance(5000);
+    setPaperHoldings([]);
+    setPaperTransactions([]);
+    setPaperSignals([]);
+    setPaperTotalCashReceived(5000);
+    setPaperLastCreditDate(todayStr);
+    
+    localStorage.setItem("stock_yaari_last_credit_date", todayStr);
+    localStorage.setItem("stock_yaari_total_cash_received", "5000");
+
+    setPaperEquityHistory([
+      { 
+        date: todayStr, 
+        value: 5000, 
+        description: "Initial Account Balance Reset" 
+      }
+    ]);
+  };
+
+  // Finding currently selected Stock object
+  const activeStock = stocksData.find(s => s.ticker === selectedTicker) || null;
+  const activeAnalysis = analysisReports[selectedTicker] || null;
+
+  // Compile real-time prices dictionary mapping
+  const stocksLatestPrices = stocksData.reduce((acc, current) => {
+    acc[current.ticker] = { currentPrice: current.currentPrice, name: current.name };
+    return acc;
+  }, {} as Record<string, { currentPrice: number; name: string }>);
+
+  return (
+    <div className="min-h-screen bg-[#080B12] text-[#E0E0E0] flex flex-col font-sans antialiased" id="main-application-frame">
+      
+      {/* 1. Global Index Header Ribbon */}
+      <MarketIndicesHeader
+        summary={marketSummary}
+        loading={loadingIndices || loadingStocks}
+        onRefresh={handleMasterRefresh}
+      />
+
+      {/* 2. Primary Workspace Body */}
+      <main className="flex-grow max-w-7xl w-full mx-auto p-3 sm:p-4 space-y-4" id="workspace-container">
+        
+        {/* Unified Search Bar Panel */}
+        <StockSearchBar 
+          onSelectTicker={handleSelectSearchedTicker}
+          watchlist={watchlist}
+          onAddWatchlist={handleAddTicker}
+          onSearchError={setSearchError}
+        />
+
+        {/* View Toggle Bar */}
+        <div className="flex border-b border-white/5 pb-2" id="navigation-root">
+          <div className="flex flex-col sm:flex-row bg-[#101624]/80 backdrop-blur-md p-1 rounded-lg border border-white/10 gap-1 shadow-inner w-full sm:w-auto">
+            <button
+              onClick={() => setActiveView("MARKETS")}
+              className={`px-4 sm:px-5 py-2 rounded-md text-xs font-black uppercase tracking-wider transition-all flex items-center justify-center gap-2 cursor-pointer ${
+                activeView === "MARKETS"
+                  ? "bg-[#1D4ED8] text-white border border-[#60A5FA]/40 shadow-[0_0_12px_rgba(37,99,235,0.18)] font-black"
+                  : "text-[rgba(255,255,255,0.55)] hover:text-white"
+              }`}
+            >
+              <BarChart3 size={14} /> Quant Scanner
+            </button>
+            <button
+              onClick={() => setActiveView("PORTFOLIO")}
+              className={`px-4 sm:px-5 py-2 rounded-md text-xs font-black uppercase tracking-wider transition-all flex items-center justify-center gap-2.5 cursor-pointer ${
+                activeView === "PORTFOLIO"
+                  ? "bg-[#1D4ED8] text-white border border-[#60A5FA]/40 shadow-[0_0_12px_rgba(37,99,235,0.18)] font-black"
+                  : "text-[rgba(255,255,255,0.55)] hover:text-white"
+              }`}
+            >
+              <BriefcaseBusiness size={14} /> Paper Trading
+              <span className={`text-[9.5px] px-1.5 py-0.5 rounded font-mono font-black border ${
+                activeView === "PORTFOLIO" 
+                  ? "bg-black/20 border-white/20 text-white" 
+                  : "bg-[#00D4FF]/10 border-[#00D4FF]/20 text-[#00D4FF]"
+              }`}>
+                Rs {paperBalance.toLocaleString("en-IN", { maximumFractionDigits: 1 })}
+              </span>
+            </button>
+          </div>
+        </div>
+
+        {/* Connection Network status banners */}
+        {errorStatus && (
+          <div className="bg-rose-500/10 border border-rose-500/30 p-2.5 px-3 rounded-lg text-[10px] text-rose-400 font-mono flex items-center justify-between gap-3 animate-pulse" id="alert-network">
+            <span className="flex items-center gap-1.5">
+              <AlertTriangle size={12} /> {errorStatus}
+            </span>
+            <button 
+              onClick={() => fetchStocksStats(getQueryTickersList(watchlist, searchedTickers, selectedTicker, paperHoldings), false)} 
+              className="underline hover:text-white uppercase font-black text-[9px] cursor-pointer"
+            >
+              Retry Sync
+            </button>
+          </div>
+        )}
+
+        {/* Active main layouts */}
+        {activeView === "MARKETS" ? (
+          /* Outer Grid Columns layout */
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+            
+            {/* LEFT WORKING COLUMN (5 span): Discovery engine + Watchlist cockpit */}
+            <section className="lg:col-span-5 space-y-4 flex flex-col">
+              {/* Today's Momentum Stocks Live Scanner */}
+              <MomentumDashboard
+                onFocusStock={handleFocusStockFromScanner}
+                onAddStockToWatchlist={handleAddTicker}
+                watchlist={watchlist}
+              />
+
+              {/* Top Gainers Discovery panel */}
+              <TopGainersDiscovery
+                stocks={stocksData}
+                selectedTicker={selectedTicker}
+                onSelectStock={handleSelectSearchedTicker}
+                loading={loadingStocks}
+                onOpenPaperBuy={handleOpenPaperBuy}
+              />
+
+              {/* Watchlist Manager Panel */}
+              <WatchlistManager
+                watchlist={watchlist}
+                onAddTicker={handleAddTicker}
+                onRemoveTicker={handleRemoveTicker}
+              />
+            </section>
+
+            {/* RIGHT WORKING COLUMN (7 span): Stock details + SVG charts + Generative prediction engine */}
+            <section className="lg:col-span-7 space-y-4 flex flex-col" id="focus-preview-area">
+              
+              {/* Core Equity Metric Details Card + Responsive SVG charts */}
+              <StockDetailsCard
+                stock={activeStock}
+                watchlist={watchlist}
+                onAddWatchlist={handleAddTicker}
+                onRemoveWatchlist={handleRemoveTicker}
+                onOpenPaperBuy={handleOpenPaperBuy}
+              />
+
+              {/* AI Strategic analysis panel generator */}
+              <AIAnalystAdvisor
+                stock={activeStock}
+                analysis={activeAnalysis}
+                loading={loadingAI}
+                onRunAnalysis={triggerAIAnalysis}
+                onOpenPaperBuy={handleOpenPaperBuy}
+              />
+
+              {/* Strategic Trading Tip Badge footer */}
+              {activeStock && (
+                <div className="bg-hd-card border border-hd-border p-3.5 rounded-xl flex items-start gap-3" id="tactical-education">
+                  <span className="p-1.5 bg-hd-orange/15 text-hd-orange border border-hd-orange/30 rounded-lg font-black shrink-0 text-[10px] leading-tight uppercase font-mono tracking-wider">
+                    STAT SIGNAL INFO
+                  </span>
+                  <div className="space-y-1">
+                    <h4 className="text-xs font-black text-white uppercase tracking-tight">Volume is Sovereign in Breakout Mappings</h4>
+                    <p className="text-[10px] text-[#A0A5B5] leading-relaxed">
+                      A stock gaining 5% on thin volume is classified as a retail exhaustion trap. High-conviction breakouts require a minimum <strong>1.5x volume magnification ratio</strong> relative to the 20-day average. Cross-reference the Volume Ratio gauge prior to execution.
+                    </p>
+                  </div>
+                </div>
+              )}
+
+            </section>
+          </div>
+        ) : (
+          <PaperTradingCockpit
+            balance={paperBalance}
+            holdings={paperHoldings}
+            transactions={paperTransactions}
+            signals={paperSignals}
+            equityHistory={paperEquityHistory}
+            stocksLatestPrices={stocksLatestPrices}
+            onSellPosition={executeSellStock}
+            onResetPortfolio={handleResetPortfolio}
+            onOpenTradeModal={handleOpenPaperBuy}
+            totalCashReceived={paperTotalCashReceived}
+          />
+        )}
+      </main>
+
+      {/* 3. Humble Terminal status footer */}
+      <footer className="bg-hd-panel border-t border-hd-border py-3 text-center text-hd-gray-muted text-[10px] font-mono select-none" id="main-terminal-footer">
+        STOCK YAARI AI | SENIOR QUANTITATIVE BREAKOUT ENGINE | REALTIME INTEGRATION CORE
+      </footer>
+
+      {/* 4. COCKPIT PAPER ORDER PLACEMENT MODAL */}
+      {tradeModalOpen && (
+        <div className="fixed inset-0 bg-[#050b16]/85 backdrop-blur-lg z-50 flex items-center justify-center p-4">
+          <div className="terminal-bg terminal-glass rounded-2xl p-6 w-full max-w-sm relative">
+            
+            {/* Close Button */}
+            <button
+              onClick={() => setTradeModalOpen(false)}
+              className="absolute top-4 right-4 text-[#94A3B8] hover:text-white cursor-pointer transition-colors"
+            >
+              <X size={18} />
+            </button>
+
+            {/* Modal Heading */}
+            <div className="mb-4">
+              <span className="text-[8px] bg-[#00D4FF]/15 text-[#00D4FF] border border-[#00D4FF]/20 px-2 py-0.5 rounded font-mono font-bold tracking-widest uppercase">
+                COCKPIT ORDER SYSTEM
+              </span>
+              <h3 className="text-md font-black text-white uppercase tracking-tight mt-1 font-mono">
+                Order Buy: {tradeModalTicker}
+              </h3>
+              <p className="text-[10px] text-[#94A3B8] font-sans mt-0.5 text-left">
+                Acquire paper contract shares under virtual cash account. Sourced from live execution pools.
+              </p>
+            </div>
+
+            {/* Form */}
+            <form onSubmit={(e) => {
+              e.preventDefault();
+              let qtyToBuy = 0;
+              if (tradeMode === "QTY") {
+                qtyToBuy = parseInt(tradeQtyInput) || 0;
+              } else {
+                const amount = parseFloat(tradeAmountInput) || 0;
+                qtyToBuy = Math.floor(amount / tradeModalPrice);
+              }
+
+              if (qtyToBuy <= 0) {
+                alert("Please enter a valid amount or quantity to purchase.");
+                return;
+              }
+
+              const totalCost = qtyToBuy * tradeModalPrice;
+              if (totalCost > paperBalance) {
+                alert(`Insufficient virtual cash! Available: ₹${paperBalance.toFixed(2)}, Cost: ₹${totalCost.toFixed(2)}`);
+                return;
+              }
+
+              executeBuyStock(tradeModalTicker, qtyToBuy, tradeModalPrice);
+              setTradeModalOpen(false);
+            }} className="space-y-4">
+              
+              {/* Selector to choose amount or quantity */}
+              <div className="grid grid-cols-2 bg-[#081623]/40 p-1 rounded-lg border border-[#00dcff]/10 text-[10px] font-mono">
+                <button
+                  type="button"
+                  onClick={() => setTradeMode("QTY")}
+                  className={`py-1.5 rounded font-bold text-center cursor-pointer transition-all ${
+                    tradeMode === "QTY" ? "bg-[#00D4FF]/20 text-white border border-[#00d4ff]/30" : "text-[#94A3B8]/80 hover:text-white"
+                  }`}
+                >
+                  BY QUANTITY
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setTradeMode("AMOUNT")}
+                  className={`py-1.5 rounded font-bold text-center cursor-pointer transition-all ${
+                    tradeMode === "AMOUNT" ? "bg-[#00D4FF]/20 text-white border border-[#00d4ff]/30" : "text-[#94A3B8]/80 hover:text-white"
+                  }`}
+                >
+                  BY AMOUNT (₹)
+                </button>
+              </div>
+
+              {/* Mode Input Field */}
+              {tradeMode === "QTY" ? (
+                <div className="text-left">
+                  <label className="text-[9px] text-[#64748B] uppercase tracking-wider font-mono font-bold block mb-1">
+                    Entered Shares Quantity
+                  </label>
+                  <input
+                    type="number"
+                    min="1"
+                    value={tradeQtyInput}
+                    onChange={(e) => setTradeQtyInput(e.target.value)}
+                    required
+                    className="w-full bg-[#050816] text-[#F8FAFC] border border-white/5 focus:border-[#00D4FF]/40 rounded-lg p-2.5 text-xs font-mono focus:outline-none"
+                    placeholder="Enter quantity"
+                  />
+                </div>
+              ) : (
+                <div className="text-left">
+                  <label className="text-[9px] text-[#64748B] uppercase tracking-wider font-mono font-bold block mb-1">
+                    Entered Investment Amount (₹)
+                  </label>
+                  <div className="relative">
+                    <span className="absolute left-3 top-2.5 text-[#64748B] font-mono text-xs">₹</span>
+                    <input
+                      type="number"
+                      min="1"
+                      value={tradeAmountInput}
+                      onChange={(e) => setTradeAmountInput(e.target.value)}
+                      required
+                      className="w-full bg-[#050816] text-[#F8FAFC] border border-white/5 focus:border-[#00D4FF]/40 rounded-lg p-2.5 pl-7 text-xs font-mono focus:outline-none"
+                      placeholder="Investment value"
+                    />
+                  </div>
+                </div>
+              )}
+
+              {/* Live Calculator Recap preview box */}
+              {(() => {
+                let qty = 0;
+                let cost = 0;
+                if (tradeMode === "QTY") {
+                  qty = parseInt(tradeQtyInput) || 0;
+                  cost = qty * tradeModalPrice;
+                } else {
+                  const amount = parseFloat(tradeAmountInput) || 0;
+                  qty = Math.floor(amount / tradeModalPrice);
+                  cost = qty * tradeModalPrice;
+                }
+
+                const remains = paperBalance - cost;
+                const isOverdraftState = remains < 0;
+
+                return (
+                  <div className="bg-[#050816]/95 border border-white/5 p-3 rounded-lg space-y-1.5 font-mono text-[9.5px] text-left">
+                    <div className="flex justify-between">
+                      <span className="text-[#64748B]">Price per Share:</span>
+                      <span className="text-white font-bold">₹{tradeModalPrice.toFixed(2)}</span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-[#64748B]">Estimated Shares Qty:</span>
+                      <span className="text-[#00D4FF] font-black">{qty} Units</span>
+                    </div>
+                    <div className="flex justify-between border-t border-white/5 pt-1.5 mt-1">
+                      <span className="text-[#64748B] font-bold">Total Capital Req:</span>
+                      <span className={`font-black ${isOverdraftState ? "text-[#FF4D6D]" : "text-[#00E676]"}`}>
+                        ₹{cost.toLocaleString("en-IN", { maximumFractionDigits: 2 })}
+                      </span>
+                    </div>
+                    <div className="flex justify-between text-[8px] text-[#64748B]/80 pt-0.5">
+                      <span>Available Capital:</span>
+                      <span className="text-[#94A3B8]">₹{paperBalance.toLocaleString("en-IN", { maximumFractionDigits: 2 })}</span>
+                    </div>
+                  </div>
+                );
+              })()}
+
+              <div className="flex gap-3 justify-end pt-1">
+                <button
+                  type="button"
+                  onClick={() => setTradeModalOpen(false)}
+                  className="px-4 py-2 bg-white/5 hover:bg-white/10 border border-white/10 text-white font-mono font-bold text-xs rounded-lg transition-all cursor-pointer"
+                >
+                  CANCEL
+                </button>
+                <button
+                  type="submit"
+                  className="px-5 py-2 terminal-button font-mono font-bold text-xs rounded-lg transition-all cursor-pointer"
+                >
+                  <Zap size={13} /> EXECUTE PAPER ORDER
+                </button>
+              </div>
+
+            </form>
+          </div>
+        </div>
+      )}
+
+    </div>
+  );
+}
