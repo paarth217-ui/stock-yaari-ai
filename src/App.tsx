@@ -8,6 +8,7 @@ import WatchlistManager from "./components/WatchlistManager";
 import MomentumDashboard from "./components/MomentumDashboard";
 import StockSearchBar from "./components/StockSearchBar";
 import PaperTradingCockpit from "./components/PaperTradingCockpit";
+import PremiumStockIntelligence from "./components/PremiumStockIntelligence";
 import { AlertTriangle, BarChart3, BriefcaseBusiness, X, Zap } from "lucide-react";
 
 const INITIAL_WATCHLIST = ["HINDCOPPER.NS", "STLTECH.NS", "ADANIENT.NS", "RELIANCE.NS", "TCS.NS"];
@@ -152,7 +153,7 @@ export default function App() {
       setStocksData(data);
     } catch (err) {
       console.error("Error retrieving stock details:", err);
-      setErrorStatus("Failed to synchronize NSE stock feeds. Operating with mock backup pipeline.");
+      setErrorStatus("Failed to synchronize live stock feeds. No simulated fallback data will be used.");
     } finally {
       setLoadingStocks(false);
     }
@@ -550,6 +551,103 @@ export default function App() {
     acc[current.ticker] = { currentPrice: current.currentPrice, name: current.name };
     return acc;
   }, {} as Record<string, { currentPrice: number; name: string }>);
+
+  const compactTradeModal = tradeModalOpen ? (
+    <div className="fixed inset-0 z-[70] flex items-center justify-center bg-[#050b16]/85 p-4 backdrop-blur-lg">
+      <div className="w-full max-w-sm rounded-[28px] border border-white/10 bg-[#08111f] p-6 shadow-[0_30px_120px_rgba(0,0,0,.55)]">
+        <div className="mb-5 flex items-start justify-between gap-4">
+          <div>
+            <span className="rounded-full border border-[#00B7FF]/30 bg-[#00B7FF]/10 px-3 py-1 text-[10px] font-black uppercase tracking-widest text-[#00B7FF]">
+              Paper Order
+            </span>
+            <h3 className="mt-3 text-xl font-black text-white">Buy {tradeModalTicker}</h3>
+            <p className="mt-1 text-sm text-slate-400">Virtual trade using live quote pricing.</p>
+          </div>
+          <button onClick={() => setTradeModalOpen(false)} className="rounded-xl border border-white/10 p-2 text-slate-400 hover:text-white">
+            <X size={18} />
+          </button>
+        </div>
+
+        <form
+          className="space-y-4"
+          onSubmit={(event) => {
+            event.preventDefault();
+            const quantity = tradeMode === "QTY"
+              ? parseInt(tradeQtyInput, 10) || 0
+              : Math.floor((parseFloat(tradeAmountInput) || 0) / tradeModalPrice);
+            if (quantity <= 0) {
+              alert("Please enter a valid amount or quantity.");
+              return;
+            }
+            const totalCost = quantity * tradeModalPrice;
+            if (totalCost > paperBalance) {
+              alert(`Insufficient virtual cash. Available: Rs ${paperBalance.toFixed(2)}, Cost: Rs ${totalCost.toFixed(2)}`);
+              return;
+            }
+            executeBuyStock(tradeModalTicker, quantity, tradeModalPrice);
+          }}
+        >
+          <div className="grid grid-cols-2 rounded-2xl border border-white/10 bg-white/[0.04] p-1 text-xs font-bold">
+            <button type="button" onClick={() => setTradeMode("QTY")} className={`rounded-xl py-2 ${tradeMode === "QTY" ? "bg-[#00B7FF] text-black" : "text-slate-400"}`}>Quantity</button>
+            <button type="button" onClick={() => setTradeMode("AMOUNT")} className={`rounded-xl py-2 ${tradeMode === "AMOUNT" ? "bg-[#00B7FF] text-black" : "text-slate-400"}`}>Amount</button>
+          </div>
+          {tradeMode === "QTY" ? (
+            <input
+              type="number"
+              min="1"
+              value={tradeQtyInput}
+              onChange={(event) => setTradeQtyInput(event.target.value)}
+              className="w-full rounded-2xl border border-white/10 bg-white/[0.04] px-4 py-3 text-sm text-white outline-none"
+              placeholder="Shares quantity"
+            />
+          ) : (
+            <input
+              type="number"
+              min="1"
+              value={tradeAmountInput}
+              onChange={(event) => setTradeAmountInput(event.target.value)}
+              className="w-full rounded-2xl border border-white/10 bg-white/[0.04] px-4 py-3 text-sm text-white outline-none"
+              placeholder="Investment amount"
+            />
+          )}
+          <div className="rounded-2xl border border-white/10 bg-white/[0.04] p-4 text-sm">
+            <div className="flex justify-between text-slate-400"><span>Live price</span><strong className="text-white">Rs {tradeModalPrice.toFixed(2)}</strong></div>
+            <div className="mt-2 flex justify-between text-slate-400">
+              <span>Available cash</span>
+              <strong className="text-emerald-400">Rs {paperBalance.toLocaleString("en-IN", { maximumFractionDigits: 2 })}</strong>
+            </div>
+          </div>
+          <button type="submit" className="flex w-full items-center justify-center gap-2 rounded-2xl bg-emerald-500 py-3 text-sm font-black text-black">
+            <Zap size={16} /> Execute Paper Order
+          </button>
+        </form>
+      </div>
+    </div>
+  ) : null;
+
+  if (activeView === "MARKETS") {
+    return (
+      <>
+        <PremiumStockIntelligence
+          stocks={stocksData}
+          selectedTicker={selectedTicker}
+          marketSummary={marketSummary}
+          watchlist={watchlist}
+          userTickers={getQueryTickersList(watchlist, searchedTickers, selectedTicker, paperHoldings)}
+          loading={loadingStocks || loadingIndices}
+          paperBalance={paperBalance}
+          holdings={paperHoldings}
+          stocksLatestPrices={stocksLatestPrices}
+          onSelectTicker={handleSelectSearchedTicker}
+          onAddWatchlist={handleAddTicker}
+          onRemoveWatchlist={handleRemoveTicker}
+          onOpenPaperBuy={handleOpenPaperBuy}
+          onRefresh={handleMasterRefresh}
+        />
+        {compactTradeModal}
+      </>
+    );
+  }
 
   return (
     <div className="min-h-screen bg-[#080B12] text-[#E0E0E0] flex flex-col font-sans antialiased" id="main-application-frame">

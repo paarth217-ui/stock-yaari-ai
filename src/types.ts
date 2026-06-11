@@ -17,6 +17,7 @@ export interface StockData {
   high: number;
   low: number;
   close: number;
+  previousClose?: number;
   volume: number;
   avgVolume20: number;
   volumeRatio: number;
@@ -33,6 +34,10 @@ export interface StockData {
   bollingerBands?: { upperBand: number; middleBand: number; lowerBand: number; percentB: number };
   stochastic?: { percentK: number; percentD: number; status: string };
   sentiment?: { headlines: string[]; sentiment: 'POSITIVE' | 'NEUTRAL' | 'NEGATIVE'; score: number };
+  atr?: number;
+  adx?: { adx: number; plusDI: number; minusDI: number; status: string };
+  atrPercent?: number;
+  atrContraction?: boolean;
 }
 
 export interface AIAnalysis {
@@ -81,6 +86,8 @@ export interface EquityCurvePoint {
 export interface MarketSummary {
   nifty: { price: number; change: number; changePercent: number };
   sensex: { price: number; change: number; changePercent: number };
+  bankNifty?: { price: number; change: number; changePercent: number };
+  indiaVix?: { price: number; change: number; changePercent: number };
   copper: { price: number; change: number; changePercent: number };
   timestamp: string;
 }
