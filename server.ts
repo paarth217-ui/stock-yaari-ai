@@ -19,6 +19,13 @@ const FUNDAMENTAL_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 const DISCOVERY_CACHE_TTL_MS = 15 * 60 * 1000;
 const SCANNER_RESULT_CACHE_TTL_MS = 45 * 1000;
 const NSE_UNIVERSE_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
+const EXPENSIVE_API_CONCURRENCY = 5;
+const LIGHTWEIGHT_API_CONCURRENCY = 10;
+const CATALYST_BACKGROUND_CONCURRENCY = 3;
+const NEWS_CACHE_TTL_MS = 30 * 60 * 1000;
+const CATALYST_CACHE_TTL_MS = 45 * 60 * 1000;
+const CATALYST_SCAN_TTL_MS = 60 * 60 * 1000;
+const MAX_CATALYST_QUEUE_PER_SCAN = 25;
 const NSE_EQUITY_LIST_URL = "https://archives.nseindia.com/content/equities/EQUITY_L.csv";
 const MIN_DISCOVERY_ADTV_CR = 0;
 const MIN_DISCOVERY_AVG_VOLUME = 0;
@@ -51,10 +58,29 @@ const discoveryCache = new Map<string, CacheEntry<any>>();
 const scannerResultCache = new Map<string, CacheEntry<any>>();
 const nseUniverseCache = new Map<string, CacheEntry<string[]>>();
 const providerUsageByTicker = new Map<string, string>();
+const liveChartInFlight = new Map<string, Promise<any[]>>();
+let scannerInFlight: Promise<any> | null = null;
 let yahooSession: { crumb: string; cookie: string; timestamp: number } | null = null;
 let yahooSessionPromise: Promise<{ crumb: string; cookie: string }> | null = null;
 let nseSession: { cookie: string; timestamp: number } | null = null;
 let nseSessionPromise: Promise<{ cookie: string }> | null = null;
+const runtimeMetrics = {
+  expensiveActive: 0,
+  expensiveMaxActive: 0,
+  expensiveQueued: 0,
+  lightweightActive: 0,
+  lightweightMaxActive: 0,
+  lightweightQueued: 0,
+  scansStarted: 0,
+  scansShared: 0,
+  scansCompleted: 0,
+  scansFailed: 0,
+  lastScanDurationMs: 0,
+  lastScanStartedAt: "",
+  lastScanCompletedAt: "",
+  lastScanError: "",
+  lastScanMemoryMb: 0
+};
 const scannerMomentumHistory = new Map<string, Array<{ timestamp: number; score: number; close: number; rank: number }>>();
 const scannerPerformanceLedger: Array<{
   date: string;
@@ -78,6 +104,106 @@ function readCache<T>(cache: Map<string, CacheEntry<T>>, key: string, ttlMs: num
 
 function writeCache<T>(cache: Map<string, CacheEntry<T>>, key: string, value: T) {
   cache.set(key, { value, timestamp: Date.now() });
+}
+
+function createConcurrencyQueue(maxConcurrent: number, kind: "expensive" | "lightweight") {
+  const queue: Array<() => void> = [];
+  let active = 0;
+
+  const runNext = () => {
+    if (active >= maxConcurrent) return;
+    const next = queue.shift();
+    if (!next) return;
+    next();
+  };
+
+  return async function runQueued<T>(task: () => Promise<T>): Promise<T> {
+    if (kind === "expensive") runtimeMetrics.expensiveQueued++;
+    else runtimeMetrics.lightweightQueued++;
+
+    return new Promise<T>((resolve, reject) => {
+      const execute = () => {
+        active++;
+        if (kind === "expensive") {
+          runtimeMetrics.expensiveQueued = Math.max(0, runtimeMetrics.expensiveQueued - 1);
+          runtimeMetrics.expensiveActive = active;
+          runtimeMetrics.expensiveMaxActive = Math.max(runtimeMetrics.expensiveMaxActive, active);
+        } else {
+          runtimeMetrics.lightweightQueued = Math.max(0, runtimeMetrics.lightweightQueued - 1);
+          runtimeMetrics.lightweightActive = active;
+          runtimeMetrics.lightweightMaxActive = Math.max(runtimeMetrics.lightweightMaxActive, active);
+        }
+
+        task()
+          .then(resolve, reject)
+          .finally(() => {
+            active--;
+            if (kind === "expensive") runtimeMetrics.expensiveActive = active;
+            else runtimeMetrics.lightweightActive = active;
+            runNext();
+          });
+      };
+
+      queue.push(execute);
+      runNext();
+    });
+  };
+}
+
+const runExpensiveApi = createConcurrencyQueue(EXPENSIVE_API_CONCURRENCY, "expensive");
+const runLightweightApi = createConcurrencyQueue(LIGHTWEIGHT_API_CONCURRENCY, "lightweight");
+
+async function mapWithConcurrency<T, R>(items: T[], limit: number, mapper: (item: T, index: number) => Promise<R>): Promise<R[]> {
+  const results = new Array<R>(items.length);
+  let nextIndex = 0;
+  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (nextIndex < items.length) {
+      const index = nextIndex++;
+      results[index] = await mapper(items[index], index);
+    }
+  });
+  await Promise.all(workers);
+  return results;
+}
+
+function getRuntimeHealth() {
+  const memory = process.memoryUsage();
+  return {
+    status: "ok",
+    timestamp: new Date().toISOString(),
+    scanner: {
+      inProgress: Boolean(scannerInFlight),
+      scansStarted: runtimeMetrics.scansStarted,
+      scansShared: runtimeMetrics.scansShared,
+      scansCompleted: runtimeMetrics.scansCompleted,
+      scansFailed: runtimeMetrics.scansFailed,
+      lastScanDurationMs: runtimeMetrics.lastScanDurationMs,
+      lastScanStartedAt: runtimeMetrics.lastScanStartedAt,
+      lastScanCompletedAt: runtimeMetrics.lastScanCompletedAt,
+      lastScanError: runtimeMetrics.lastScanError
+    },
+    queues: {
+      expensive: {
+        active: runtimeMetrics.expensiveActive,
+        maxObservedActive: runtimeMetrics.expensiveMaxActive,
+        queued: runtimeMetrics.expensiveQueued,
+        limit: EXPENSIVE_API_CONCURRENCY
+      },
+      lightweight: {
+        active: runtimeMetrics.lightweightActive,
+        maxObservedActive: runtimeMetrics.lightweightMaxActive,
+        queued: runtimeMetrics.lightweightQueued,
+        limit: LIGHTWEIGHT_API_CONCURRENCY
+      }
+    },
+    memoryMb: {
+      rss: Math.round(memory.rss / 1024 / 1024),
+      heapUsed: Math.round(memory.heapUsed / 1024 / 1024),
+      heapTotal: Math.round(memory.heapTotal / 1024 / 1024),
+      external: Math.round(memory.external / 1024 / 1024),
+      lastScanRss: runtimeMetrics.lastScanMemoryMb
+    }
+  };
 }
 
 function getMomentumTrend(ticker: string, currentScore: number, currentClose: number, rank: number) {
@@ -630,7 +756,11 @@ async function fetchYahooQuoteSnapshots(tickers: string[]) {
     }
   }
 
-  const batchResults = await Promise.allSettled(chunks.map((chunk, index) => fetchBatch(chunk, index)));
+  const batchResults = await Promise.allSettled(await mapWithConcurrency(
+    chunks,
+    LIGHTWEIGHT_API_CONCURRENCY,
+    (chunk, index) => runLightweightApi(() => fetchBatch(chunk, index))
+  ));
   batchResults.forEach((result, index) => {
     if (result.status === "rejected") {
       const symbols = chunks[index] || [];
@@ -680,6 +810,200 @@ function scoreNearHigh(distanceFromHighPct: number) {
   return 0;
 }
 
+type MarketRegime = "bull" | "neutral" | "correction" | "bear";
+
+function percentileValue(values: number[], percentileRank: number) {
+  const sorted = values.filter(value => Number.isFinite(value)).sort((a, b) => a - b);
+  if (sorted.length === 0) return 0;
+  const index = Math.min(sorted.length - 1, Math.max(0, Math.ceil((percentileRank / 100) * sorted.length) - 1));
+  return sorted[index];
+}
+
+function createPercentileNormalizer(values: number[], cap?: number) {
+  const usableValues = values
+    .map(value => cap !== undefined ? Math.min(value, cap) : value)
+    .filter(value => Number.isFinite(value));
+  const p5 = percentileValue(usableValues, 5);
+  const p95 = percentileValue(usableValues, 95);
+  return (rawValue: number) => {
+    const value = cap !== undefined ? Math.min(rawValue, cap) : rawValue;
+    if (!Number.isFinite(value) || p95 === p5) return 0;
+    if (value <= p5) return 0;
+    if (value >= p95) return 1;
+    return Math.max(0, Math.min(1, (value - p5) / (p95 - p5)));
+  };
+}
+
+function median(values: number[]) {
+  const sorted = values.filter(value => Number.isFinite(value)).sort((a, b) => a - b);
+  if (sorted.length === 0) return 0;
+  const mid = Math.floor(sorted.length / 2);
+  return sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+}
+
+function calculateRsComposite(history: any[]) {
+  const len = history.length;
+  if (len < 61) return { rs1M: 0, rs3M: 0, rs6M: 0, rsComposite: 0 };
+  const close = history[len - 1].close;
+  const prevClose20D = history[len - 21]?.close || history[0].close;
+  const prevClose60D = history[len - 61]?.close || history[0].close;
+  const prevClose120D = len >= 121 ? history[len - 121].close : prevClose60D;
+  const rs1M = prevClose20D ? (close / prevClose20D - 1) * 100 : 0;
+  const rs3M = prevClose60D ? (close / prevClose60D - 1) * 100 : 0;
+  const rs6M = prevClose120D ? (close / prevClose120D - 1) * 100 : rs3M;
+  return {
+    rs1M,
+    rs3M,
+    rs6M,
+    rsComposite: rs1M * 0.5 + rs3M * 0.3 + rs6M * 0.2
+  };
+}
+
+function getMarketRegime(niftyOHLCV: any[]): { regime: MarketRegime; niftyRSComposite: number } {
+  if (!niftyOHLCV || niftyOHLCV.length < 61) {
+    return { regime: "neutral", niftyRSComposite: 0 };
+  }
+  const closes = niftyOHLCV.map(candle => candle.close);
+  const latest = niftyOHLCV[niftyOHLCV.length - 1];
+  const ema20Arr = calculateEMA(closes, 20);
+  const ema50Arr = calculateEMA(closes, 50);
+  const ema20 = ema20Arr[ema20Arr.length - 1] || latest.close;
+  const ema50 = ema50Arr[ema50Arr.length - 1] || latest.close;
+  const close = latest.close;
+  const close20D = niftyOHLCV[niftyOHLCV.length - 21]?.close || close;
+  const ret1M = close20D ? (close / close20D - 1) * 100 : 0;
+  const { rsComposite } = calculateRsComposite(niftyOHLCV);
+
+  if (close > ema20 && ema20 > ema50 && ret1M > 1) return { regime: "bull", niftyRSComposite: rsComposite };
+  if (close > ema20 && ret1M >= -1 && ret1M <= 1) return { regime: "neutral", niftyRSComposite: rsComposite };
+  if (close < ema20 && ret1M >= -5 && ret1M < -1) return { regime: "correction", niftyRSComposite: rsComposite };
+  if (close < ema20 && ema20 < ema50 && ret1M < -5) return { regime: "bear", niftyRSComposite: rsComposite };
+  return { regime: "neutral", niftyRSComposite: rsComposite };
+}
+
+function calculateBbWidthAt(history: any[], endIndexExclusive: number) {
+  const window = history.slice(Math.max(0, endIndexExclusive - 20), endIndexExclusive);
+  if (window.length < 20) return 0;
+  const bands = calculateBollingerBands(window.map(candle => candle.close));
+  return bands.middleBand ? (bands.upperBand - bands.lowerBand) / bands.middleBand : 0;
+}
+
+function detectVcp(history: any[]) {
+  if (history.length < 60) return { isVCP: false, vcpRange1: 0, vcpRange2: 0, vcpRange3: 0 };
+  const recent = history.slice(-60);
+  const segments = [recent.slice(0, 20), recent.slice(20, 40), recent.slice(40, 60)];
+  const stats = segments.map(segment => {
+    const high = Math.max(...segment.map(candle => candle.high));
+    const low = Math.min(...segment.map(candle => candle.low));
+    const avgClose = segment.reduce((sum, candle) => sum + candle.close, 0) / Math.max(segment.length, 1);
+    const avgVolume = segment.reduce((sum, candle) => sum + (candle.volume || 0), 0) / Math.max(segment.length, 1);
+    return {
+      rangePct: avgClose ? ((high - low) / avgClose) * 100 : 0,
+      avgVolume
+    };
+  });
+  const [s1, s2, s3] = stats;
+  return {
+    isVCP: s2.rangePct < s1.rangePct * 0.6 &&
+      s3.rangePct < s2.rangePct * 0.6 &&
+      s3.rangePct < 10 &&
+      s2.avgVolume < s1.avgVolume &&
+      s3.avgVolume < s2.avgVolume,
+    vcpRange1: s1.rangePct,
+    vcpRange2: s2.rangePct,
+    vcpRange3: s3.rangePct
+  };
+}
+
+function classifyIntoSections(stocks: any[], regime: MarketRegime) {
+  const rsNorm = createPercentileNormalizer(stocks.map(stock => stock.rsComposite ?? stock.rsAverage ?? 0));
+  const rvolNorm = createPercentileNormalizer(stocks.map(stock => stock.volumeRatio ?? 0), 5);
+  const freshBreakouts = stocks
+    .filter(stock => (stock.currentPrice > stock.prev52WH || stock.currentPrice > stock.prev20DH || stock.currentPrice > stock.prev50DH) &&
+      stock.volumeRatio >= 1.5 &&
+      (stock.clv ?? 0) >= 0.7)
+    .sort((a, b) => b.volumeRatio - a.volumeRatio)
+    .slice(0, 25);
+  const freshSet = new Set(freshBreakouts.map(stock => stock.ticker));
+
+  const scoredStocks = stocks.map(stock => {
+    const breakoutScore = stock.currentPrice > stock.prev52WH
+      ? 20
+      : stock.currentPrice >= stock.prev52WH * 0.97
+        ? 15
+        : stock.currentPrice > stock.prev20DH
+          ? 12
+          : stock.currentPrice > stock.prev50DH
+            ? 8
+            : 0;
+    const adx = stock.adx?.adx ?? 0;
+    const trendScore = adx > 25 ? 15 : adx >= 20 ? 10 : 5;
+    const regimeBonus = regime === "bull" ? 10 : regime === "neutral" ? 5 : regime === "correction" ? 0 : -10;
+    const tripleBonus = stock.tripleBadge ? 5 : 0;
+    const instBonus = stock.deliveryProxy ? 5 : 0;
+    const rawScore = rsNorm(stock.rsComposite ?? stock.rsAverage ?? 0) * 25 +
+      rvolNorm(stock.volumeRatio ?? 0) * 20 +
+      breakoutScore +
+      trendScore +
+      regimeBonus +
+      tripleBonus +
+      instBonus;
+    return {
+      ...stock,
+      convictionScore: Math.min(100, Math.max(0, Math.round(rawScore))),
+      breakoutLeader: freshSet.has(stock.ticker),
+      brokenHigh: stock.currentPrice > stock.prev52WH ? "52W" : stock.currentPrice > stock.prev50DH ? "50D" : stock.currentPrice > stock.prev20DH ? "20D" : "None"
+    };
+  });
+
+  const highestConviction = scoredStocks
+    .filter(stock => !freshSet.has(stock.ticker) || stock.convictionScore >= 85)
+    .sort((a, b) => b.convictionScore - a.convictionScore)
+    .slice(0, 25);
+  const assigned = new Set(freshSet);
+
+  const institutionalAccumulation = scoredStocks
+    .filter(stock => !assigned.has(stock.ticker) &&
+      stock.deliveryProxy === true &&
+      stock.volumeRatio >= 1.2 &&
+      stock.currentPrice > stock.ema50 &&
+      stock.rsVsNifty === true &&
+      (stock.adx?.adx ?? 0) >= 18)
+    .sort((a, b) => (b.rsComposite ?? 0) - (a.rsComposite ?? 0))
+    .slice(0, 25);
+  institutionalAccumulation.forEach(stock => assigned.add(stock.ticker));
+
+  const earlyStage = scoredStocks
+    .filter(stock => !assigned.has(stock.ticker) &&
+      stock.currentPrice > stock.ema20 &&
+      stock.rsi >= 44 &&
+      stock.rsi <= 65 &&
+      stock.volumeRatio >= 0.9 &&
+      (stock.isBBSqueeze === true || stock.isATRContraction === true) &&
+      stock.ema20Distance >= 0 &&
+      stock.ema20Distance <= 8 &&
+      stock.currentPrice < stock.prev52WH * 0.95)
+    .sort((a, b) => (b.rsComposite ?? 0) - (a.rsComposite ?? 0))
+    .slice(0, 25);
+  earlyStage.forEach(stock => assigned.add(stock.ticker));
+
+  const volumeExplosion = scoredStocks
+    .filter(stock => !assigned.has(stock.ticker) &&
+      stock.volumeRatio > 2 &&
+      stock.currentPrice > stock.previousClose &&
+      stock.deliveryProxy === true)
+    .sort((a, b) => b.volumeRatio - a.volumeRatio)
+    .slice(0, 25);
+
+  return {
+    highestConviction,
+    freshBreakouts,
+    earlyStage,
+    volumeExplosion,
+    institutionalAccumulation
+  };
+}
+
 app.use(express.json());
 
 // Initialize Gemini Client
@@ -701,7 +1025,7 @@ if (geminiApiKey && geminiApiKey !== "MY_GEMINI_API_KEY") {
     console.error("Failed to initialize Gemini Client:", err);
   }
 } else {
-  console.warn("GEMINI_API_KEY is not configured or holds placeholder. App will run with quantitative local strategist rule engine.");
+  console.warn("[WARN] GEMINI_API_KEY not configured — live news will use local catalyst fallback only.");
 }
 
 // Map ticker symbols to user-friendly names
@@ -1135,17 +1459,144 @@ function calculateStochastic(history: any[]) {
   };
 }
 
-// Live news and catalyst feeds are not connected in this local build.
+type CatalystStatus = "loading" | "ready" | "unavailable";
+type CatalystCacheEntry = { content: string | null; status: CatalystStatus; timestamp: number };
+type ScanCatalystEntry = { tickers: string[]; timestamp: number };
+
+const newsSentimentCache = new Map<string, { content: string[] | null; timestamp: number }>();
+const catalystCache = new Map<string, CatalystCacheEntry>();
+const catalystInFlight = new Map<string, Promise<string | null>>();
+const catalystQueue: Array<{ ticker: string; sector: string; changePercent: number }> = [];
+const scanCatalystRegistry = new Map<string, ScanCatalystEntry>();
+let activeCatalystWorkers = 0;
+
+type NewsResult = {
+  headlines: string[];
+  sentimentScore: number;
+  sentimentLabel: "POSITIVE" | "NEUTRAL" | "NEGATIVE";
+  source: "live" | "fallback";
+  fetchedAt: number;
+};
+
+const CUSTOM_CATALYSTS: Record<string, string> = {};
+const liveNewsCache = new Map<string, NewsResult>();
+const LIVE_NEWS_TTL_MS = 15 * 60 * 1000;
+
+function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
+  return Promise.race([
+    promise,
+    new Promise<T>((_, reject) => {
+      setTimeout(() => reject(new Error("timeout")), ms);
+    })
+  ]);
+}
+
+function normalizeNewsTicker(ticker: string) {
+  return ticker.trim().toUpperCase().replace(/\\.(NS|BO)$/i, "");
+}
+
+function getFallbackNews(ticker: string): NewsResult {
+  const cleanTicker = normalizeNewsTicker(ticker);
+  const catalyst = CUSTOM_CATALYSTS[cleanTicker] ?? "No recent catalyst data available.";
+  return {
+    headlines: [catalyst],
+    sentimentScore: 0,
+    sentimentLabel: "NEUTRAL",
+    source: "fallback",
+    fetchedAt: Date.now()
+  };
+}
+
+function validateNewsResult(value: any): NewsResult {
+  const headlines = Array.isArray(value?.headlines)
+    ? value.headlines.filter((item: unknown) => typeof item === "string" && item.trim()).slice(0, 4).map((item: string) => item.trim().slice(0, 80))
+    : [];
+  const sentimentScore = Number(value?.sentimentScore);
+  const normalizedScore = Number.isFinite(sentimentScore) ? Math.max(-1, Math.min(1, sentimentScore)) : 0;
+  const label = value?.sentimentLabel === "POSITIVE" || value?.sentimentLabel === "NEGATIVE" || value?.sentimentLabel === "NEUTRAL"
+    ? value.sentimentLabel
+    : normalizedScore > 0.3 ? "POSITIVE" : normalizedScore < -0.3 ? "NEGATIVE" : "NEUTRAL";
+  if (headlines.length === 0) throw new Error("No live headlines returned");
+  return {
+    headlines,
+    sentimentScore: normalizedScore,
+    sentimentLabel: label,
+    source: "live",
+    fetchedAt: Date.now()
+  };
+}
+
+async function fetchLiveNews(ticker: string): Promise<NewsResult> {
+  if (!ai) throw new Error("Gemini client unavailable");
+  const today = new Date().toISOString().split("T")[0];
+  const response = await ai.models.generateContent({
+    model: "gemini-1.5-flash",
+    contents: `Find the latest news and catalysts for NSE/BSE stock "${ticker}" as of ${today}.
+Sources: Economic Times, Moneycontrol, Livemint, Business Standard.
+Return strictly valid JSON:
+{
+  "headlines": string[],
+  "sentimentScore": number,
+  "sentimentLabel": string
+}`,
+    config: {
+      tools: [{ googleSearch: {} }],
+      responseMimeType: "application/json"
+    }
+  });
+  return validateNewsResult(JSON.parse(response.text?.trim() || "{}"));
+}
+
+async function getCachedNews(ticker: string): Promise<NewsResult> {
+  const cleanTicker = normalizeNewsTicker(ticker);
+  const cached = liveNewsCache.get(cleanTicker);
+  if (cached && Date.now() - cached.fetchedAt < LIVE_NEWS_TTL_MS) return cached;
+  const fresh = await withTimeout(fetchLiveNews(cleanTicker), 4000)
+    .catch(() => getFallbackNews(cleanTicker));
+  liveNewsCache.set(cleanTicker, fresh);
+  return fresh;
+}
+
+function normalizeCatalystTicker(ticker: string) {
+  return ticker.trim().toUpperCase();
+}
+
+function readCatalystCache(ticker: string): CatalystCacheEntry | null {
+  const cleanTicker = normalizeCatalystTicker(ticker);
+  const cached = catalystCache.get(cleanTicker);
+  if (!cached || Date.now() - cached.timestamp >= CATALYST_CACHE_TTL_MS) return null;
+  return cached;
+}
+
+function getCatalystResponse(ticker: string): { catalystNewsReason: string; catalystStatus: CatalystStatus } {
+  const cached = readCatalystCache(ticker);
+  if (!cached) return { catalystNewsReason: "loading", catalystStatus: "loading" };
+  if (cached.status === "ready" && cached.content) {
+    return { catalystNewsReason: cached.content, catalystStatus: "ready" };
+  }
+  if (cached.status === "unavailable") {
+    return { catalystNewsReason: "Catalyst unavailable", catalystStatus: "unavailable" };
+  }
+  return { catalystNewsReason: "loading", catalystStatus: "loading" };
+}
+
 async function getNewsSentiment(ticker: string): Promise<string[] | null> {
+  const cleanTicker = normalizeCatalystTicker(ticker);
+  const cached = newsSentimentCache.get(cleanTicker);
+  if (cached && Date.now() - cached.timestamp < NEWS_CACHE_TTL_MS) return cached.content;
+
   try {
-    const cleanTicker = encodeURIComponent(ticker.trim().toUpperCase());
-    const url = `https://news.google.com/rss/search?q=${cleanTicker}+NSE+stock&hl=en-IN&gl=IN&ceid=IN:en`;
+    const encodedTicker = encodeURIComponent(cleanTicker);
+    const url = `https://news.google.com/rss/search?q=${encodedTicker}+NSE+stock&hl=en-IN&gl=IN&ceid=IN:en`;
     const response = await fetch(url, {
       headers: {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"
       }
     });
-    if (!response.ok) return null;
+    if (!response.ok) {
+      newsSentimentCache.set(cleanTicker, { content: null, timestamp: Date.now() });
+      return null;
+    }
 
     const xml = await response.text();
     const itemBlocks = xml.match(/<item>[\s\S]*?<\/item>/g) || [];
@@ -1155,22 +1606,22 @@ async function getNewsSentiment(ticker: string): Promise<string[] | null> {
       .filter(Boolean)
       .slice(0, 3);
 
-    return headlines.length ? headlines : null;
+    const content = headlines.length ? headlines : null;
+    newsSentimentCache.set(cleanTicker, { content, timestamp: Date.now() });
+    return content;
   } catch {
+    newsSentimentCache.set(cleanTicker, { content: null, timestamp: Date.now() });
     return null;
   }
 }
 
-const catalystCache = new Map<string, { content: string; timestamp: number }>();
-const CACHE_TTL = 60 * 60 * 1000;
-
 async function getCatalystNewsReason(ticker: string, sector: string, changePercent: number): Promise<string | null> {
-  const cleanTicker = ticker.trim().toUpperCase();
+  const cleanTicker = normalizeCatalystTicker(ticker);
+  const cached = catalystCache.get(cleanTicker);
+  if (cached && cached.status !== "loading" && Date.now() - cached.timestamp < CATALYST_CACHE_TTL_MS) return cached.content;
+  if (!ai) return null;
   const newsData = await getNewsSentiment(ticker);
   if (!newsData || newsData.length === 0) return null;
-  const cached = catalystCache.get(cleanTicker);
-  if (cached && (Date.now() - cached.timestamp < CACHE_TTL)) return cached.content;
-  if (!ai) return null;
   try {
     const result = await ai.models.generateContent({
       model: "gemini-2.5-flash",
@@ -1182,13 +1633,69 @@ async function getCatalystNewsReason(ticker: string, sector: string, changePerce
     });
     const trimmed = result.text?.trim();
     if (trimmed) {
-      catalystCache.set(cleanTicker, { content: trimmed, timestamp: Date.now() });
+      catalystCache.set(cleanTicker, { content: trimmed, status: "ready", timestamp: Date.now() });
       return trimmed;
     }
     return null;
   } catch {
     return null;
   }
+}
+
+function enqueueCatalystGeneration(ticker: string, sector: string, changePercent: number) {
+  const cleanTicker = normalizeCatalystTicker(ticker);
+  const cached = readCatalystCache(cleanTicker);
+  if (cached && cached.status !== "loading") return;
+  if (catalystInFlight.has(cleanTicker)) return;
+  if (catalystQueue.some(item => normalizeCatalystTicker(item.ticker) === cleanTicker)) return;
+  catalystCache.set(cleanTicker, { content: null, status: "loading", timestamp: Date.now() });
+  catalystQueue.push({ ticker, sector, changePercent });
+  drainCatalystQueue();
+}
+
+function drainCatalystQueue() {
+  while (activeCatalystWorkers < CATALYST_BACKGROUND_CONCURRENCY && catalystQueue.length > 0) {
+    const job = catalystQueue.shift();
+    if (!job) return;
+    activeCatalystWorkers++;
+    const cleanTicker = normalizeCatalystTicker(job.ticker);
+    const promise = getCatalystNewsReason(job.ticker, job.sector, job.changePercent);
+    catalystInFlight.set(cleanTicker, promise);
+    promise
+      .then(content => {
+        catalystCache.set(cleanTicker, {
+          content,
+          status: content ? "ready" : "unavailable",
+          timestamp: Date.now()
+        });
+      })
+      .catch(() => {
+        catalystCache.set(cleanTicker, { content: null, status: "unavailable", timestamp: Date.now() });
+      })
+      .finally(() => {
+        catalystInFlight.delete(cleanTicker);
+        activeCatalystWorkers = Math.max(0, activeCatalystWorkers - 1);
+        drainCatalystQueue();
+      });
+  }
+}
+
+function queueCatalystsForScan(scanId: string, stocks: any[]) {
+  const visibleStocks = stocks.slice(0, Math.min(MAX_CATALYST_QUEUE_PER_SCAN, 50));
+  const tickers = visibleStocks.map(stock => normalizeCatalystTicker(stock.ticker)).filter(Boolean);
+  scanCatalystRegistry.set(scanId, { tickers, timestamp: Date.now() });
+  visibleStocks.forEach(stock => {
+    enqueueCatalystGeneration(stock.ticker, stock.sector || "General", stock.changePercent || 0);
+  });
+}
+
+function cleanupCatalystScanRegistry() {
+  const now = Date.now();
+  scanCatalystRegistry.forEach((entry, scanId) => {
+    if (now - entry.timestamp > CATALYST_SCAN_TTL_MS) {
+      scanCatalystRegistry.delete(scanId);
+    }
+  });
 }
 // Calculate technical indicators directly on series
 function calculateIndicators(history: any[], ticker: string) {
@@ -1270,7 +1777,7 @@ function calculateIndicators(history: any[], ticker: string) {
   const macdVal = calculateMACD(prices);
   const bbVal = calculateBollingerBands(prices);
   const stochVal = calculateStochastic(history);
-  const sentimentVal = getNewsSentiment(ticker);
+  const sentimentVal = { headlines: [], sentiment: "NEUTRAL" as const, score: 0 };
 
   // Advanced Indicators: ADX (Trend Strength), ATR (Volatility Metrics), and Accumulation Score
   const adxVal = calculateADX(history, 14);
@@ -1509,26 +2016,35 @@ async function fetchLiveChart(ticker: string, options: ChartFetchOptions = {}): 
   const cacheKey = `${ticker.trim().toUpperCase()}|${options.cacheScope || options.range || "1Y"}|${options.interval || "1d"}`;
   const cached = readCache(priceDataCache, cacheKey, PRICE_CACHE_TTL_MS);
   if (cached) return cached;
+  const inFlight = liveChartInFlight.get(cacheKey);
+  if (inFlight) return inFlight;
 
-  const failures: string[] = [];
+  const requestPromise = runExpensiveApi(async () => {
+    const failures: string[] = [];
 
-  for (const provider of LIVE_DATA_PROVIDERS) {
-    try {
-      const history = await provider.fetchChart(ticker, options);
-      const requiredPoints = options.minPoints || MIN_LIVE_HISTORY_POINTS;
-      if (!history || history.length < requiredPoints) {
-        failures.push(`${provider.name}: insufficient history`);
-        continue;
+    for (const provider of LIVE_DATA_PROVIDERS) {
+      try {
+        const history = await provider.fetchChart(ticker, options);
+        const requiredPoints = options.minPoints || MIN_LIVE_HISTORY_POINTS;
+        if (!history || history.length < requiredPoints) {
+          failures.push(`${provider.name}: insufficient history`);
+          continue;
+        }
+        writeCache(priceDataCache, cacheKey, history);
+        providerUsageByTicker.set(cacheKey, provider.name);
+        return history;
+      } catch (error) {
+        failures.push(`${provider.name}: ${(error as Error).message}`);
       }
-      writeCache(priceDataCache, cacheKey, history);
-      providerUsageByTicker.set(cacheKey, provider.name);
-      return history;
-    } catch (error) {
-      failures.push(`${provider.name}: ${(error as Error).message}`);
     }
-  }
 
-  throw new Error(`No live OHLCV provider returned valid data for ${ticker}. ${failures.join(" | ")}`);
+    throw new Error(`No live OHLCV provider returned valid data for ${ticker}. ${failures.join(" | ")}`);
+  }).finally(() => {
+    liveChartInFlight.delete(cacheKey);
+  });
+
+  liveChartInFlight.set(cacheKey, requestPromise);
+  return requestPromise;
 }
 
 // 1. GET /api/market-status
@@ -1536,8 +2052,10 @@ async function fetchLiveChart(ticker: string, options: ChartFetchOptions = {}): 
 app.get("/api/market-status", async (req, res) => {
   try {
     const tickers = ["^NSEI", "^BSESN", "^NSEBANK", "^INDIAVIX", "HG=F"];
-    const results = await Promise.all(
-      tickers.map(async (ticker) => {
+    const results = await mapWithConcurrency(
+      tickers,
+      EXPENSIVE_API_CONCURRENCY,
+      async (ticker) => {
         try {
           const history = await fetchLiveChart(ticker);
           const current = history[history.length - 1];
@@ -1554,7 +2072,7 @@ app.get("/api/market-status", async (req, res) => {
           console.warn(`Discarding market index ${ticker}: live quote unavailable.`, (e as Error).message);
           return null;
         }
-      })
+      }
     );
 
     if (results.some(result => result === null)) {
@@ -1657,8 +2175,10 @@ app.get("/api/stocks", async (req, res) => {
       list = ["HINDCOPPER.NS", "STLTECH.NS", "ADANIENT.NS", "RELIANCE.NS", "TCS.NS"];
     }
 
-    const data = await Promise.all(
-      list.map(async (ticker) => {
+    const data = await mapWithConcurrency(
+      list,
+      EXPENSIVE_API_CONCURRENCY,
+      async (ticker) => {
         try {
           const history = await fetchLiveChart(ticker);
           const payload = await buildStockPayload(ticker, history);
@@ -1670,7 +2190,7 @@ app.get("/api/stocks", async (req, res) => {
           console.warn(`Discarding ${ticker}: live OHLCV data unavailable.`, (e as Error).message);
           return null;
         }
-      })
+      }
     );
 
     res.json(data.filter(Boolean));
@@ -1715,6 +2235,61 @@ function instDefLabel(deliveryPercentage: number, deliveryRatio: number, volumeR
     return "High relative-volume buying";
   }
   return "No confirmed institutional proxy";
+}
+
+function detectBullishCandlestickPattern(history: any[]) {
+  const candles = history.slice(-5);
+  const latest = candles[candles.length - 1];
+  const prev = candles[candles.length - 2];
+  const prev2 = candles[candles.length - 3];
+  if (!latest || !prev) {
+    return {
+      currentCandlestickPattern: null,
+      previousCandlestickPattern: null,
+      bullishCandlestickPattern: false
+    };
+  }
+
+  const body = (bar: any) => Math.abs((bar.close || 0) - (bar.open || 0));
+  const range = (bar: any) => Math.max((bar.high || 0) - (bar.low || 0), 0.01);
+  const isBull = (bar: any) => (bar.close || 0) > (bar.open || 0);
+  const isBear = (bar: any) => (bar.close || 0) < (bar.open || 0);
+  const midBody = (bar: any) => ((bar.open || 0) + (bar.close || 0)) / 2;
+  const lowerWick = (bar: any) => Math.min(bar.open || 0, bar.close || 0) - (bar.low || 0);
+  const upperWick = (bar: any) => (bar.high || 0) - Math.max(bar.open || 0, bar.close || 0);
+
+  const bullishEngulfing = isBear(prev) && isBull(latest) && latest.open <= prev.close && latest.close >= prev.open;
+  const piercingPattern = isBear(prev) && isBull(latest) && latest.open < prev.close && latest.close > midBody(prev) && latest.close < prev.open;
+  const morningStar = !!prev2 && isBear(prev2) && body(prev) <= range(prev) * 0.35 && isBull(latest) && latest.close > midBody(prev2);
+  const lastThree = candles.slice(-3);
+  const threeWhiteSoldiers = lastThree.length === 3 &&
+    lastThree.every(isBull) &&
+    lastThree[1].close > lastThree[0].close &&
+    lastThree[2].close > lastThree[1].close;
+  const supportLow = Math.min(...history.slice(-20).map(bar => bar.low || Number.POSITIVE_INFINITY));
+  const hammerNearSupport = isBull(latest) &&
+    lowerWick(latest) >= body(latest) * 2 &&
+    upperWick(latest) <= body(latest) * 1.2 &&
+    latest.low <= supportLow * 1.03;
+
+  let currentCandlestickPattern: string | null = null;
+  if (morningStar) currentCandlestickPattern = "Morning Star";
+  else if (bullishEngulfing) currentCandlestickPattern = "Bullish Engulfing";
+  else if (threeWhiteSoldiers) currentCandlestickPattern = "Three White Soldiers";
+  else if (piercingPattern) currentCandlestickPattern = "Piercing Pattern";
+  else if (hammerNearSupport) currentCandlestickPattern = "Hammer Near Support";
+
+  const previousCandlestickPattern = isBear(prev)
+    ? "Bearish"
+    : isBull(prev)
+      ? "Bullish"
+      : "Neutral";
+
+  return {
+    currentCandlestickPattern,
+    previousCandlestickPattern,
+    bullishCandlestickPattern: !!currentCandlestickPattern
+  };
 }
 
 // Sector-by-Ticker smart classifier
@@ -1836,7 +2411,32 @@ function buildStageOneTables(allCandidates: any[]) {
 // 2.5. GET /api/momentum-stocks
 // Evaluates and filters NSE/BSE stocks under INR 1000 to identify high-momentum breakouts
 app.get("/api/momentum-stocks", async (req, res) => {
+  let completeScan: ((value: any) => void) | null = null;
+  let failScan: ((reason?: any) => void) | null = null;
   try {
+    if (scannerInFlight) {
+      runtimeMetrics.scansShared++;
+      try {
+        const shared = await scannerInFlight;
+        res.json({
+          ...shared,
+          cacheState: {
+            ...(shared.cacheState || {}),
+            servedFromInFlight: true,
+            servedAt: new Date().toISOString()
+          },
+          runtimeHealth: getRuntimeHealth()
+        });
+      } catch (error) {
+        res.status(503).json({
+          error: "Scanner refresh in progress failed. Retry after the next refresh window.",
+          detail: (error as Error).message,
+          runtimeHealth: getRuntimeHealth()
+        });
+      }
+      return;
+    }
+
     const BASE_TICKERS = [
       // Nifty 50 core
       "RELIANCE", "TCS", "INFY", "HDFCBANK", "ICICIBANK", "BHARTIARTL", "SBIN", "LICI", "ITC", "HINDUNILVR",
@@ -1893,17 +2493,33 @@ app.get("/api/momentum-stocks", async (req, res) => {
       : readCache(scannerResultCache, scannerCacheKey, SCANNER_RESULT_CACHE_TTL_MS);
 
     if (cachedScannerResult) {
+      const cachedScanId = cachedScannerResult.scanId || `scan-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+      queueCatalystsForScan(cachedScanId, cachedScannerResult.results || []);
       res.json({
         ...cachedScannerResult,
+        scanId: cachedScanId,
         cacheState: {
           ...(cachedScannerResult.cacheState || {}),
           servedFromCache: true,
           fullScanTtlSeconds: SCANNER_RESULT_CACHE_TTL_MS / 1000,
           servedAt: new Date().toISOString()
-        }
+        },
+        runtimeHealth: getRuntimeHealth()
       });
       return;
     }
+
+    const scanStartedAt = Date.now();
+    runtimeMetrics.scansStarted++;
+    runtimeMetrics.lastScanStartedAt = new Date(scanStartedAt).toISOString();
+    runtimeMetrics.lastScanError = "";
+    scannerInFlight = new Promise((resolve, reject) => {
+      completeScan = resolve;
+      failScan = reject;
+    });
+    scannerInFlight.catch(error => {
+      console.warn("Scanner in-flight promise rejected without crashing server:", (error as Error).message || error);
+    });
 
     let discoveryPackage = forceRefresh ? null : readCache(discoveryCache, discoveryCacheKey, DISCOVERY_CACHE_TTL_MS);
 
@@ -1938,7 +2554,7 @@ app.get("/api/momentum-stocks", async (req, res) => {
       const quoteDiagnostics = quoteSnapshotResult.diagnostics;
       console.log("Quote Snapshot Success:", quoteSnapshots.size);
       console.log("Quote Snapshot Failure:", discoveryUniverse.length - quoteSnapshots.size);
-      const discoveryScores = await Promise.all(discoveryUniverse.map(async (ticker) => {
+      const discoveryScores = await mapWithConcurrency(discoveryUniverse, LIGHTWEIGHT_API_CONCURRENCY, async (ticker) => {
         try {
           const profile = getStockProfile(ticker);
           const quote = quoteSnapshots.get(ticker);
@@ -1952,17 +2568,7 @@ app.get("/api/momentum-stocks", async (req, res) => {
           let avgVolume = quote?.averageDailyVolume10Day || quote?.averageDailyVolume3Month || volume;
           let fiftyTwoWeekHigh = quote?.fiftyTwoWeekHigh;
 
-          if ((!currentPrice || !volume || !avgVolume || !fiftyTwoWeekHigh) && currentPrice) {
-            const history = await fetchLiveChart(ticker);
-            const latest = history[history.length - 1];
-            const volumes = history.map(point => point.volume || 0);
-            currentPrice = latest?.close;
-            volume = latest?.volume;
-            avgVolume = volumes.slice(-20).reduce((sum, value) => sum + value, 0) / Math.max(volumes.slice(-20).length, 1);
-            fiftyTwoWeekHigh = Math.max(...history.map(point => point.close));
-          }
-
-          if (!currentPrice || !volume || !avgVolume) {
+          if (!currentPrice || !volume || !avgVolume || !fiftyTwoWeekHigh) {
             discoveryDataFailures++;
             discoveryFilterStats.quoteMissing++;
             if (quote) {
@@ -1970,7 +2576,7 @@ app.get("/api/momentum-stocks", async (req, res) => {
                 quoteDiagnostics,
                 ticker,
                 "Empty quote response",
-                `price=${currentPrice ?? "missing"}, volume=${volume ?? "missing"}, avgVolume=${avgVolume ?? "missing"}`
+                `price=${currentPrice ?? "missing"}, volume=${volume ?? "missing"}, avgVolume=${avgVolume ?? "missing"}, fiftyTwoWeekHigh=${fiftyTwoWeekHigh ?? "missing"}`
               );
             }
             return null;
@@ -1994,18 +2600,8 @@ app.get("/api/momentum-stocks", async (req, res) => {
           const changePercent = quote?.regularMarketChangePercent || 0;
           const highForDistance = fiftyTwoWeekHigh || currentPrice;
           const distanceFrom52WeekHighPct = highForDistance > 0 ? ((highForDistance - currentPrice) / highForDistance) * 100 : 100;
+          const highProximityRaw = highForDistance > 0 ? 1 - ((highForDistance - currentPrice) / highForDistance) : 0;
           const volumeRatio = avgVolume20 > 0 ? volume / avgVolume20 : 1;
-
-          const liquidityScore = Math.max(0, Math.min(100, Math.round(valueTradedCr * 4 + Math.min((marketCap || MIN_DISCOVERY_MARKET_CAP_CR) / 5000, 40))));
-          const relativeStrengthScore = Math.max(0, Math.min(100, Math.round(50 + changePercent * 9)));
-          const volumeExpansionScore = scoreVolumeSurge(volumeRatio);
-          const highProximityScore = scoreNearHigh(distanceFrom52WeekHighPct);
-          const candidateScore = Math.round(
-            liquidityScore * 0.4 +
-            relativeStrengthScore * 0.3 +
-            volumeExpansionScore * 0.2 +
-            highProximityScore * 0.1
-          );
 
           return {
             ticker,
@@ -2017,21 +2613,41 @@ app.get("/api/momentum-stocks", async (req, res) => {
             changePercent,
             volumeRatio,
             distanceFrom52WeekHighPct,
-            liquidityScore,
-            relativeStrengthScore,
-            volumeExpansionScore,
-            highProximityScore,
-            candidateScore,
+            highProximityRaw,
+            rs1MRaw: changePercent,
+            liquidityScore: 0,
+            relativeStrengthScore: 0,
+            volumeExpansionScore: 0,
+            highProximityScore: 0,
+            candidateScore: 0,
             source: userUniverse.includes(ticker) ? "User" : coreUniverse.includes(ticker) || profileUniverse.includes(ticker) ? "Core" : "NSE"
           };
         } catch {
           discoveryDataFailures++;
           return null;
         }
-      }));
+      });
 
-      const rankedDiscovery = discoveryScores
-        .filter(Boolean)
+      const validDiscovery = discoveryScores.filter(Boolean) as any[];
+      const liquidityNorm = createPercentileNormalizer(validDiscovery.map(item => item.valueTradedCr || 0));
+      const volumeExpansionNorm = createPercentileNormalizer(validDiscovery.map(item => item.volumeRatio || 0));
+      const highProximityNorm = createPercentileNormalizer(validDiscovery.map(item => item.highProximityRaw || 0));
+      const relativeStrengthNorm = createPercentileNormalizer(validDiscovery.map(item => item.rs1MRaw || 0));
+      const rankedDiscovery = validDiscovery
+        .map((item: any) => {
+          const liquidityScore = liquidityNorm(item.valueTradedCr || 0) * 30;
+          const volumeExpansionScore = volumeExpansionNorm(item.volumeRatio || 0) * 25;
+          const highProximityScore = highProximityNorm(item.highProximityRaw || 0) * 25;
+          const relativeStrengthScore = relativeStrengthNorm(item.rs1MRaw || 0) * 20;
+          return {
+            ...item,
+            liquidityScore: Math.round(liquidityScore),
+            volumeExpansionScore: Math.round(volumeExpansionScore),
+            highProximityScore: Math.round(highProximityScore),
+            relativeStrengthScore: Math.round(relativeStrengthScore),
+            candidateScore: Math.round(liquidityScore + volumeExpansionScore + highProximityScore + relativeStrengthScore)
+          };
+        })
         .sort((a: any, b: any) => b.candidateScore - a.candidateScore) as any[];
       quoteDiagnostics.failureCount = quoteDiagnostics.failedSymbols.length;
 
@@ -2087,9 +2703,11 @@ app.get("/api/momentum-stocks", async (req, res) => {
 
     // Determine Dynamic Market Regime using actual Live Nifty Index (^NSEI)
     let marketRegime = "Bull Market";
+    let marketRegimeCode: MarketRegime = "bull";
     let niftyPrice = 22500;
     let niftyChange = 120;
     let niftyChangePct = 0.85;
+    let niftyRSComposite = 0;
     let niftyStatusText = "Nifty holds above its EMA-50 and EMA-200; multi-cap breakout momentum is highly active.";
 
     // Track Nifty 1M, 3M, 6M returns
@@ -2111,29 +2729,26 @@ app.get("/api/momentum-stocks", async (req, res) => {
         niftyPrice = currentNifty.close;
         niftyChange = currentNifty.close - prevNifty.close;
         niftyChangePct = (niftyChange / prevNifty.close) * 100;
+        const regimeResult = getMarketRegime(niftyHistory);
+        marketRegimeCode = regimeResult.regime;
+        niftyRSComposite = regimeResult.niftyRSComposite;
 
-        const niftyCloses = niftyHistory.map(h => h.close);
-        const niftyEmas50 = calculateEMA(niftyCloses, 50);
-        const niftyEmas200 = calculateEMA(niftyCloses, 200);
-        const niftyEma50 = niftyEmas50[niftyEmas50.length - 1] || niftyPrice;
-        const niftyEma200 = niftyEmas200[niftyEmas200.length - 1] || niftyPrice;
-
-        if (niftyPrice > niftyEma50 && niftyPrice > niftyEma200) {
+        if (marketRegimeCode === "bull") {
           marketRegime = "Bull Market";
           regimeThresholds = { rsiMin: 55, adxMin: 25, volumeRatioMin: 1.5, label: "Bullish" };
-          niftyStatusText = "Nifty holds above its 50 and 200 EMAs. Multi-cap bullish regime is confirmed, optimal breakout environment.";
-        } else if (niftyPrice <= niftyEma50 && niftyPrice > niftyEma200) {
+          niftyStatusText = "Nifty is above EMA20 with EMA20 above EMA50 and positive 1M return. Bullish momentum regime is active.";
+        } else if (marketRegimeCode === "neutral") {
           marketRegime = "Neutral Market";
           regimeThresholds = { rsiMin: 50, adxMin: 20, volumeRatioMin: 1.2, label: "Defensive" };
-          niftyStatusText = "Nifty is consolidating between its 50 EMA and 200 EMA. Selective mid-cap breakout focus.";
-        } else if (niftyPrice > niftyEma50 && niftyPrice <= niftyEma200) {
+          niftyStatusText = "Nifty is above EMA20 with flat 1M return. Selective stock-specific momentum regime.";
+        } else if (marketRegimeCode === "correction") {
           marketRegime = "Correction";
           regimeThresholds = { rsiMin: 50, adxMin: 20, volumeRatioMin: 1.2, label: "Defensive" };
-          niftyStatusText = "Nifty is in short-term recovery but below 200 EMA. Extreme volatility warning; preserve cash and buy leaders.";
+          niftyStatusText = "Nifty is below EMA20 with moderate 1M weakness. Correction regime requires stricter selection.";
         } else {
           marketRegime = "Bear Market";
           regimeThresholds = { rsiMin: 50, adxMin: 20, volumeRatioMin: 1.2, label: "Defensive" };
-          niftyStatusText = "Nifty lies below both 50 and 200 EMAs. Bearish regime active; breakouts are highly prone to sudden failure.";
+          niftyStatusText = "Nifty is below EMA20, EMA20 is below EMA50 and 1M return is deeply negative. Bear regime active.";
         }
 
         const lenN = niftyHistory.length;
@@ -2171,21 +2786,74 @@ app.get("/api/momentum-stocks", async (req, res) => {
       totalCount: 0
     };
 
+    type Stage2StockProfile = {
+      ticker: string;
+      totalProcessingTimeMs: number;
+      fetchLiveChartMs: number;
+      calculateIndicatorsMs: number;
+      weeklyCalculationsMs: number;
+      scoringMs: number;
+      catalystNewsReasonMs: number;
+      totalStockDurationMs: number;
+      status: "passed" | "rejected" | "failed";
+      rejectReason?: string;
+      providerUsed?: string;
+      historyLength?: number;
+    };
+
+    const nowMs = () => globalThis.performance?.now?.() ?? Date.now();
+    const formatMs = (ms: number) => `${Math.round(ms).toLocaleString("en-IN")} ms`;
+    const percentile = (values: number[], p: number) => {
+      const sorted = values.filter(value => Number.isFinite(value)).sort((a, b) => a - b);
+      if (sorted.length === 0) return 0;
+      const index = Math.min(sorted.length - 1, Math.ceil((p / 100) * sorted.length) - 1);
+      return sorted[index];
+    };
+    const stage2Profiles: Stage2StockProfile[] = [];
+    const stage2Totals = {
+      fetchLiveChartMs: 0,
+      calculateIndicatorsMs: 0,
+      weeklyCalculationsMs: 0,
+      scoringMs: 0,
+      catalystNewsReasonMs: 0,
+      batchRankingScoringMs: 0
+    };
+    const stage2StartedAt = nowMs();
+
     // Evaluate candidates step-by-step
-    await Promise.all(
-      candidates.map(async (ticker) => {
+    await mapWithConcurrency(
+      candidates,
+      EXPENSIVE_API_CONCURRENCY,
+      async (ticker) => {
+        const profile: Stage2StockProfile = {
+          ticker,
+          totalProcessingTimeMs: 0,
+          fetchLiveChartMs: 0,
+          calculateIndicatorsMs: 0,
+          weeklyCalculationsMs: 0,
+          scoringMs: 0,
+          catalystNewsReasonMs: 0,
+          totalStockDurationMs: 0,
+          status: "rejected"
+        };
+        const stockStartedAt = nowMs();
         try {
           const matchedProfile = SEARCHABLE_STOCKS.find(s => s.ticker === ticker) || STOCK_NAMES[ticker];
           const stageOneCandidate = prequalifiedByTicker.get(ticker) as any;
           const name = matchedProfile?.name || (ticker.includes(".") ? ticker.split(".")[0] : ticker) + " Ltd.";
           const sector = getSectorByTicker(ticker);
 
-          const fetchStartedAt = Date.now();
+          const fetchStartedAt = nowMs();
           const history = await fetchLiveChart(ticker);
-          totalFetchTimeMs += Date.now() - fetchStartedAt;
+          profile.fetchLiveChartMs = nowMs() - fetchStartedAt;
+          stage2Totals.fetchLiveChartMs += profile.fetchLiveChartMs;
+          totalFetchTimeMs += profile.fetchLiveChartMs;
           const providerUsed = providerUsageByTicker.get(ticker.trim().toUpperCase()) || "Yahoo Finance";
+          profile.providerUsed = providerUsed;
+          profile.historyLength = history?.length || 0;
           providerCounts[providerUsed] = (providerCounts[providerUsed] || 0) + 1;
           if (!history || history.length < MIN_LIVE_HISTORY_POINTS) {
+            profile.rejectReason = `Insufficient live history for scanner: ${history?.length || 0}`;
             throw new Error(`Insufficient live history for scanner: ${history?.length || 0}`);
           }
           liveDataSuccess++;
@@ -2195,7 +2863,10 @@ app.get("/api/momentum-stocks", async (req, res) => {
           const currentPrice = latest.close;
           const changePercent = prev.close !== 0 ? ((latest.close - prev.close) / prev.close) * 100 : 0;
           
+          const indicatorsStartedAt = nowMs();
           const indicators = calculateIndicators(history, ticker);
+          profile.calculateIndicatorsMs = nowMs() - indicatorsStartedAt;
+          stage2Totals.calculateIndicatorsMs += profile.calculateIndicatorsMs;
           let volRatio = indicators.volumeRatio;
           if (volRatio < 0.1) volRatio = 0.5;
 
@@ -2213,30 +2884,35 @@ app.get("/api/momentum-stocks", async (req, res) => {
           if (currentPrice < 50) {
             exclusions.lowPrice++;
             exclusions.totalCount++;
+            profile.rejectReason = "Current price below Rs 50";
             return;
           }
 
           if (marketCapKnown && Number(marketCapInCr) <= 300) {
             exclusions.lowMarketCap++;
             exclusions.totalCount++;
+            profile.rejectReason = "Market cap <= Rs 300 Cr";
             return;
           }
 
           if (adtvInCr < 10.0) {
             exclusions.lowLiquidity++;
             exclusions.totalCount++;
+            profile.rejectReason = "ADTV below Rs 10 Cr";
             return;
           }
 
           if (isCircuitLimitTraps) {
             exclusions.circuitRisk++;
             exclusions.totalCount++;
+            profile.rejectReason = "Circuit limit hazard";
             return;
           }
 
           if (avgVolume20 < 100000 || Math.abs(changePercent) > 10) {
             exclusions.lowVolumeConfirmation++;
             exclusions.totalCount++;
+            profile.rejectReason = "Low volume confirmation or >10% daily move";
             return;
           }
 
@@ -2248,6 +2924,7 @@ app.get("/api/momentum-stocks", async (req, res) => {
           const ema20 = ema20Arr[ema20Arr.length - 1] || currentPrice;
           const ema50 = ema50Arr[ema50Arr.length - 1] || currentPrice;
           const ema200 = ema200Arr[ema200Arr.length - 1] || currentPrice;
+          const ema20Distance = ema20 > 0 ? ((currentPrice - ema20) / ema20) * 100 : 0;
 
           const histMax = Math.max(...prices);
           const fiftyTwoWeekHigh = parseFloat(histMax.toFixed(2));
@@ -2276,13 +2953,26 @@ app.get("/api/momentum-stocks", async (req, res) => {
           if (dataCompletenessScore < MIN_DATA_COMPLETENESS) {
             exclusions.dataQuality++;
             exclusions.totalCount++;
+            profile.rejectReason = "Data completeness below minimum";
             return;
           }
 
           const highVal = latest.high;
           const lowVal = latest.low;
-          let clv = highVal !== lowVal ? (latest.close - lowVal) / (highVal - lowVal) : 0.85;
+          let clv = highVal !== lowVal ? (latest.close - lowVal) / (highVal - lowVal) : 0.5;
           clv = parseFloat(Math.max(0, Math.min(1, clv)).toFixed(2));
+          const bbWidth = indicators.bollingerBands?.middleBand
+            ? (indicators.bollingerBands.upperBand - indicators.bollingerBands.lowerBand) / indicators.bollingerBands.middleBand
+            : 0;
+          const bbWidthSeries = history.slice(-39).map((_, index, array) => calculateBbWidthAt(array, index + 20)).filter(value => value > 0);
+          const bbWidth20DAvg = bbWidthSeries.slice(-20).reduce((sum, value) => sum + value, 0) / Math.max(bbWidthSeries.slice(-20).length, 1);
+          const isBBSqueeze = bbWidth20DAvg > 0 ? bbWidth < bbWidth20DAvg * 0.8 : false;
+          const atrSeries = calculateATR(history, 14);
+          const atr20DValues = atrSeries.slice(-20).filter(value => value > 0);
+          const atr20DAvg = atr20DValues.reduce((sum, value) => sum + value, 0) / Math.max(atr20DValues.length, 1);
+          const isATRContraction = atr20DAvg > 0 ? (indicators.atr || 0) < atr20DAvg * 0.75 : false;
+          const vcpDetection = detectVcp(history);
+          const weeklyStartedAt = nowMs();
           const weeklyHistory = buildWeeklyCandles(history);
           const latestWeekly = weeklyHistory[weeklyHistory.length - 1] || latest;
           const weeklyVolumes = weeklyHistory.map(candle => candle.volume || 0);
@@ -2298,16 +2988,16 @@ app.get("/api/momentum-stocks", async (req, res) => {
           const weeklyEma20 = weeklyEma20Arr[weeklyEma20Arr.length - 1] || latestWeekly.close;
           const weeklyEma50 = weeklyEma50Arr[weeklyEma50Arr.length - 1] || latestWeekly.close;
           const weeklyAdx = calculateADX(weeklyHistory, 14);
+          profile.weeklyCalculationsMs = nowMs() - weeklyStartedAt;
+          stage2Totals.weeklyCalculationsMs += profile.weeklyCalculationsMs;
 
+          const scoringStartedAt = nowMs();
           // Multi-month Change & Relative Strength Calculations!
           const lenStock = history.length;
-          const price1MAgo = lenStock > 21 ? history[lenStock - 21].close : history[0].close;
-          const price3MAgo = lenStock > 61 ? history[lenStock - 61].close : history[0].close;
-          const price6MAgo = lenStock > 121 ? history[lenStock - 121].close : history[0].close;
-
-          const stock1MChange = ((currentPrice - price1MAgo) / price1MAgo) * 100;
-          const stock3MChange = ((currentPrice - price3MAgo) / price3MAgo) * 100;
-          const stock6MChange = ((currentPrice - price6MAgo) / price6MAgo) * 100;
+          const rsCompositeValues = calculateRsComposite(history);
+          const stock1MChange = rsCompositeValues.rs1M;
+          const stock3MChange = rsCompositeValues.rs3M;
+          const stock6MChange = rsCompositeValues.rs6M;
           const stockWeeklyChange = lenStock >= 6 && history[lenStock - 6].close
             ? ((currentPrice - history[lenStock - 6].close) / history[lenStock - 6].close) * 100
             : changePercent;
@@ -2317,12 +3007,14 @@ app.get("/api/momentum-stocks", async (req, res) => {
           const rs3M = stock3MChange - Nifty3MChange;
           const rs6M = stock6MChange - Nifty6MChange;
           const rsAverage = (rs1M * 0.5 + rs3M * 0.3 + rs6M * 0.2);
+          const rsComposite = rsCompositeValues.rsComposite;
+          const rsVsNifty = rsComposite > niftyRSComposite;
 
           // Priority 5: Close above breakout levels AND volume ratio > 1.5 confirming breakout quality
-          const pricesToCheck = prices.slice(0, -1); // exclude today's price to find true breakout trigger levels
-          const max20D = pricesToCheck.length > 21 ? Math.max(...pricesToCheck.slice(-21)) : Math.max(...pricesToCheck);
-          const max50D = pricesToCheck.length > 51 ? Math.max(...pricesToCheck.slice(-51)) : Math.max(...pricesToCheck);
-          const max52W = pricesToCheck.length > 251 ? Math.max(...pricesToCheck.slice(-251)) : Math.max(...pricesToCheck);
+          const previousBars = history.slice(0, -1);
+          const max20D = previousBars.length > 20 ? Math.max(...previousBars.slice(-20).map(candle => candle.high)) : Math.max(...previousBars.map(candle => candle.high));
+          const max50D = previousBars.length > 50 ? Math.max(...previousBars.slice(-50).map(candle => candle.high)) : Math.max(...previousBars.map(candle => candle.high));
+          const max52W = previousBars.length > 252 ? Math.max(...previousBars.slice(-252).map(candle => candle.high)) : Math.max(...previousBars.map(candle => candle.high));
 
           const is20DBreakout = currentPrice > max20D;
           const is50DBreakout = currentPrice > max50D;
@@ -2360,6 +3052,7 @@ app.get("/api/momentum-stocks", async (req, res) => {
           const deliveryPercentage = dStats.currentDelivery;
           const avgDelivery20 = dStats.avgDelivery20;
           const deliveryRatio = dStats.deliveryRatio;
+          const deliveryProxy = latest.volume > avgVolume20 * 1.2 && clv >= 0.6;
 
           const institutionalActivity = instDefLabel(deliveryPercentage, deliveryRatio, volRatio, currentPrice > ema20);
 
@@ -2513,6 +3206,40 @@ app.get("/api/momentum-stocks", async (req, res) => {
 
           const instDefAccumulationActive = passedDeliveryRule && passedVolumeRule && passedEmaRule;
 
+          const candlestickSignal = detectBullishCandlestickPattern(history);
+          const macdBullish = indicators.macd.macdLine > indicators.macd.signalLine;
+          const greenVolumeScore = volRatio >= 4 ? 25 : volRatio >= 2 ? 22 : volRatio >= 1.5 ? 15 : volRatio >= 1.2 ? 8 : 0;
+          const greenRelativeStrengthScore = Math.max(0, Math.min(20, Math.round(((rsComposite + 10) / 35) * 20)));
+          const greenBreakoutScore = isConfirmedBreakout ? 20 : near52WeekHigh ? 10 : 0;
+          const greenTrendScore = aboveEMA20 && emaStackBullish ? 15 : aboveEMA20 && aboveEMA50 ? 11 : aboveEMA20 ? 7 : 0;
+          const greenCandlestickScore = candlestickSignal.bullishCandlestickPattern ? 10 : 0;
+          const greenInstitutionalScore = instDefAccumulationActive ? 10 : deliveryProxy ? 6 : 0;
+          const greenSignalScore = Math.max(0, Math.min(100, Math.round(
+            greenVolumeScore +
+            greenRelativeStrengthScore +
+            greenBreakoutScore +
+            greenTrendScore +
+            greenCandlestickScore +
+            greenInstitutionalScore
+          )));
+          const greenSignalLevel = greenSignalScore > 80
+            ? "Strong Green Signal"
+            : greenSignalScore >= 65
+              ? "Green Signal"
+              : greenSignalScore >= 50
+                ? "Watchlist"
+                : "No Signal";
+          const greenSignalReasons = [
+            volRatio >= 2 ? `Volume breakout ${volRatio.toFixed(2)}x avg` : null,
+            isConfirmedBreakout ? `${breakoutType} confirmed` : null,
+            rsComposite > 0 ? "Relative strength > Nifty" : null,
+            aboveEMA20 ? "Above 20 EMA" : null,
+            emaStackBullish ? "20 EMA > 50 EMA trend alignment" : null,
+            macdBullish ? "MACD bullish" : null,
+            candlestickSignal.currentCandlestickPattern ? `${candlestickSignal.currentCandlestickPattern} detected` : null,
+            instDefAccumulationActive || deliveryProxy ? "Accumulation proxy active" : null
+          ].filter(Boolean);
+
           // Early stage breakout probability
           let breakoutProbScore = 35;
           if (squeezeActive) breakoutProbScore += 25;
@@ -2520,6 +3247,13 @@ app.get("/api/momentum-stocks", async (req, res) => {
           if (rsi > 55 && rsi < 70) breakoutProbScore += 15;
           if (isConfirmedBreakout) breakoutProbScore += 10;
           const breakoutProbability = Math.min(97, Math.max(30, breakoutProbScore));
+          profile.scoringMs = nowMs() - scoringStartedAt;
+          stage2Totals.scoringMs += profile.scoringMs;
+
+          const catalystStartedAt = nowMs();
+          const catalystSnapshot = getCatalystResponse(ticker);
+          profile.catalystNewsReasonMs = nowMs() - catalystStartedAt;
+          stage2Totals.catalystNewsReasonMs += profile.catalystNewsReasonMs;
 
           scannedList.push({
             ticker,
@@ -2528,7 +3262,8 @@ app.get("/api/momentum-stocks", async (req, res) => {
             currentPrice: parseFloat(currentPrice.toFixed(2)),
             changePercent: parseFloat(changePercent.toFixed(2)),
             suggestedBuyPrice,
-            catalystNewsReason: await getCatalystNewsReason(ticker, sector || "General", changePercent),
+            catalystNewsReason: catalystSnapshot.catalystNewsReason,
+            catalystStatus: catalystSnapshot.catalystStatus,
             volumeRatio: volRatio,
             rvolCategory: volRatio >= 4.0 ? "Explosive" : volRatio >= 2.0 ? "Strong" : volRatio >= 1.2 ? "Good" : "Low",
             clv,
@@ -2558,17 +3293,31 @@ app.get("/api/momentum-stocks", async (req, res) => {
             deliveryPercentage,
             avgDelivery20,
             deliveryRatio,
+            deliveryProxy,
             institutionalActivity,
+            greenSignalScore,
+            greenSignalLevel,
+            greenSignalReasons,
+            currentCandlestickPattern: candlestickSignal.currentCandlestickPattern,
+            previousCandlestickPattern: candlestickSignal.previousCandlestickPattern,
+            bullishCandlestickPattern: candlestickSignal.bullishCandlestickPattern,
             asmGsm: "No",
             illiquid: "No",
             aboveEMA20,
             aboveEMA50,
             aboveEMA200,
             emaStackBullish,
+            ema20: parseFloat(ema20.toFixed(2)),
+            ema50: parseFloat(ema50.toFixed(2)),
+            ema20Distance: parseFloat(ema20Distance.toFixed(2)),
             priceAboveEma20Pct: parseFloat(priceAboveEma20Pct.toFixed(2)),
             distanceFrom52WeekHighPct: parseFloat(distanceFrom52WeekHighPct.toFixed(2)),
             near52WeekHigh,
             fiftyTwoWeekHigh,
+            previousClose: prev.close,
+            prev20DH: parseFloat(max20D.toFixed(2)),
+            prev50DH: parseFloat(max50D.toFixed(2)),
+            prev52WH: parseFloat(max52W.toFixed(2)),
             dailyUptrend,
             oneWeekUptrend,
             weeklyUptrend,
@@ -2576,7 +3325,12 @@ app.get("/api/momentum-stocks", async (req, res) => {
             threeMonthUptrend,
             breakoutProbability: Math.round(breakoutProbability),
             squeezeActive,
-            isBollingerSqueeze: squeezeActive,
+            bbWidth: parseFloat(bbWidth.toFixed(4)),
+            bbWidth20DAvg: parseFloat(bbWidth20DAvg.toFixed(4)),
+            isBBSqueeze,
+            isBollingerSqueeze: isBBSqueeze,
+            atr20DAvg: parseFloat(atr20DAvg.toFixed(2)),
+            isATRContraction,
             isATRExpanding: volRatio > 2.0,
             isGapAndGo,
             gapAndGoConfidence: gapAndGoStatus,
@@ -2597,6 +3351,10 @@ app.get("/api/momentum-stocks", async (req, res) => {
             rs1M: parseFloat(rs1M.toFixed(2)),
             rs3M: parseFloat(rs3M.toFixed(2)),
             rs6M: parseFloat(rs6M.toFixed(2)),
+            rsComposite: parseFloat(rsComposite.toFixed(2)),
+            rsVsNifty,
+            rsVsSector: false,
+            tripleBadge: false,
             rsAverage,
 
             // Priority 4 & 6 properties
@@ -2613,22 +3371,37 @@ app.get("/api/momentum-stocks", async (req, res) => {
             atr: indicators.atr,
             atrPercent: indicators.atrPercent,
             atrContraction: indicators.atrContraction,
+            isVCP: vcpDetection.isVCP,
             vcpStage: indicators.vcpStage,
             vcpScore: indicators.vcpScore,
+            vcpRange1: parseFloat(vcpDetection.vcpRange1.toFixed(2)),
+            vcpRange2: parseFloat(vcpDetection.vcpRange2.toFixed(2)),
+            vcpRange3: parseFloat(vcpDetection.vcpRange3.toFixed(2)),
             accumPercent: deliveryPercentage,
             accumRating: deliveryPercentage >= 60 ? "Strong Accumulation" : deliveryPercentage >= 45 ? "Mild Accumulation" : "Distribution",
             salesGrowth,
             profitGrowth,
             hasEarningsCatalyst
           });
+          profile.status = "passed";
 
         } catch (err) {
           liveDataFailed++;
           exclusions.dataQuality++;
           failedLiveTickers.push(ticker);
-          console.warn(`Discarding ${ticker} from momentum scan:`, (err as Error).message);
+          profile.status = "failed";
+          profile.rejectReason = profile.rejectReason || (err as Error).message;
+          if (failedLiveTickers.length <= 20) {
+            console.warn(`Discarding ${ticker} from momentum scan:`, (err as Error).message);
+          } else if (failedLiveTickers.length === 21) {
+            console.warn("Further scanner data-failure logs suppressed for this scan. See scanQuality.failedTickers in the API response.");
+          }
+        } finally {
+          profile.totalStockDurationMs = nowMs() - stockStartedAt;
+          profile.totalProcessingTimeMs = profile.totalStockDurationMs;
+          stage2Profiles.push(profile);
         }
-      })
+      }
     );
 
     const coveragePercent = candidates.length > 0
@@ -2643,6 +3416,7 @@ app.get("/api/momentum-stocks", async (req, res) => {
     }
 
     // Filter valid objects
+    const batchRankingStartedAt = nowMs();
     let filteredResults = scannedList.filter(s => s && s.currentPrice > 0);
 
     // Compute dynamic sectors map (Priority 3: Sector-relative Strength)
@@ -2681,6 +3455,11 @@ app.get("/api/momentum-stocks", async (req, res) => {
 
     // Sort sectors by score
     sectorsArray.sort((a, b) => b.sectorStrengthScore - a.sectorStrengthScore);
+    const sectorMedianRsMap = new Map<string, number>();
+    Object.keys(sectorsMap).forEach(sec => {
+      const sectorStocks = filteredResults.filter(item => (item.sector || "General & Diversified") === sec);
+      sectorMedianRsMap.set(sec, median(sectorStocks.map(item => item.rsComposite ?? item.rsAverage ?? 0)));
+    });
 
     // Process the Priority 3 logic: stock > sector > Nifty!
     const rankedResults = filteredResults.map(item => {
@@ -2694,6 +3473,9 @@ app.get("/api/momentum-stocks", async (req, res) => {
 
       const stockRSVsSector = parseFloat((item.rsAverage - mappedSector.avgSectorRS).toFixed(2));
       const sectorRSVsNifty = mappedSector.niftyRelativeStrength;
+      const sectorMedianRS = sectorMedianRsMap.get(item.sector || "General & Diversified") || 0;
+      const rsVsSector = (item.rsComposite ?? item.rsAverage ?? 0) > sectorMedianRS;
+      const tripleBadge = item.rsVsNifty === true && rsVsSector && (item.rsComposite ?? item.rsAverage ?? 0) > 0;
 
       // Golden Signal: Stock is stronger than Sector, and Sector is stronger than Nifty!
       const stockOverSectorOverNifty = stockRSVsSector > 0 && sectorRSVsNifty > 0;
@@ -2751,6 +3533,9 @@ app.get("/api/momentum-stocks", async (req, res) => {
       return {
         ...item,
         stockRSVsSector,
+        sectorMedianRS: parseFloat(sectorMedianRS.toFixed(2)),
+        rsVsSector,
+        tripleBadge,
         sectorRelativeStrengthVsNifty: (sectorRSVsNifty >= 0 ? "+" : "") + sectorRSVsNifty.toFixed(2) + "%",
         sectorStrengthToday: sectorStrength,
         sectorStrengthWeekly: Math.round(sectorStrength * 0.94),
@@ -2771,6 +3556,7 @@ app.get("/api/momentum-stocks", async (req, res) => {
         combinedRankScore
       };
     });
+    const scannerSections = classifyIntoSections(rankedResults, marketRegimeCode);
 
     const institutionalQualifiedResults = rankedResults.filter(item => {
       const macdPositive = item.macdSignal === undefined || item.macd >= item.macdSignal;
@@ -2859,10 +3645,109 @@ app.get("/api/momentum-stocks", async (req, res) => {
       .filter(s => s.institutionalAccumulationActive || s.accumRating === "Strong Accumulation")
       .sort((a, b) => b.institutionalParticipation - a.institutionalParticipation)
       .slice(0, 3);
+    stage2Totals.batchRankingScoringMs = nowMs() - batchRankingStartedAt;
+    const stage2WallTimeMs = nowMs() - stage2StartedAt;
+    const buildOperationSummary = (label: string, field: keyof Pick<Stage2StockProfile, "fetchLiveChartMs" | "calculateIndicatorsMs" | "weeklyCalculationsMs" | "scoringMs" | "catalystNewsReasonMs">, totalMs: number) => {
+      const values = stage2Profiles.map(profile => profile[field]).filter(value => value > 0);
+      return {
+        Operation: label,
+        "Total Time": formatMs(totalMs),
+        "% of Scan": `${((totalMs / Math.max(stage2WallTimeMs, 1)) * 100).toFixed(1)}%`,
+        Avg: formatMs(values.length ? totalMs / values.length : 0),
+        P95: formatMs(percentile(values, 95)),
+        Calls: values.length
+      };
+    };
+    const stage2OperationSummary = [
+      buildOperationSummary("Chart fetches", "fetchLiveChartMs", stage2Totals.fetchLiveChartMs),
+      buildOperationSummary("Indicator calculations", "calculateIndicatorsMs", stage2Totals.calculateIndicatorsMs),
+      buildOperationSummary("Weekly calculations", "weeklyCalculationsMs", stage2Totals.weeklyCalculationsMs),
+      buildOperationSummary("Per-stock scoring", "scoringMs", stage2Totals.scoringMs),
+      buildOperationSummary("Catalyst/news calls", "catalystNewsReasonMs", stage2Totals.catalystNewsReasonMs),
+      {
+        Operation: "Batch ranking/scoring",
+        "Total Time": formatMs(stage2Totals.batchRankingScoringMs),
+        "% of Scan": `${((stage2Totals.batchRankingScoringMs / Math.max(stage2WallTimeMs, 1)) * 100).toFixed(1)}%`,
+        Avg: formatMs(stage2Totals.batchRankingScoringMs),
+        P95: formatMs(stage2Totals.batchRankingScoringMs),
+        Calls: 1
+      }
+    ];
+    const slowestStocks = [...stage2Profiles]
+      .sort((a, b) => b.totalStockDurationMs - a.totalStockDurationMs)
+      .slice(0, 20)
+      .map(profile => ({
+        ticker: profile.ticker,
+        status: profile.status,
+        reason: profile.rejectReason || "",
+        total: formatMs(profile.totalStockDurationMs),
+        fetch: formatMs(profile.fetchLiveChartMs),
+        indicators: formatMs(profile.calculateIndicatorsMs),
+        weekly: formatMs(profile.weeklyCalculationsMs),
+        scoring: formatMs(profile.scoringMs),
+        catalyst: formatMs(profile.catalystNewsReasonMs),
+        provider: profile.providerUsed || "",
+        history: profile.historyLength || 0
+      }));
+    const topChartDelays = [...stage2Profiles]
+      .sort((a, b) => b.fetchLiveChartMs - a.fetchLiveChartMs)
+      .slice(0, 5)
+      .map(profile => ({ ticker: profile.ticker, fetch: formatMs(profile.fetchLiveChartMs), status: profile.status, provider: profile.providerUsed || "" }));
+    const topCatalystDelays = [...stage2Profiles]
+      .sort((a, b) => b.catalystNewsReasonMs - a.catalystNewsReasonMs)
+      .slice(0, 5)
+      .map(profile => ({ ticker: profile.ticker, catalyst: formatMs(profile.catalystNewsReasonMs), status: profile.status }));
+    const topCpuBottlenecks = [...stage2Profiles]
+      .map(profile => ({
+        ticker: profile.ticker,
+        cpuMs: profile.calculateIndicatorsMs + profile.weeklyCalculationsMs + profile.scoringMs,
+        indicators: profile.calculateIndicatorsMs,
+        weekly: profile.weeklyCalculationsMs,
+        scoring: profile.scoringMs,
+        status: profile.status
+      }))
+      .sort((a, b) => b.cpuMs - a.cpuMs)
+      .slice(0, 5)
+      .map(profile => ({
+        ticker: profile.ticker,
+        cpu: formatMs(profile.cpuMs),
+        indicators: formatMs(profile.indicators),
+        weekly: formatMs(profile.weekly),
+        scoring: formatMs(profile.scoring),
+        status: profile.status
+      }));
+    const avgStockWallMs = stage2Profiles.length > 0
+      ? stage2Profiles.reduce((sum, profile) => sum + profile.totalStockDurationMs, 0) / stage2Profiles.length
+      : 0;
+    const estimateScanMs = (count: number) => (avgStockWallMs * count) / Math.max(EXPENSIVE_API_CONCURRENCY, 1);
+    const estimatedStage2Durations = [300, 200, 100, 50].map(count => ({
+      candidates: count,
+      estimatedWallTime: formatMs(estimateScanMs(count))
+    }));
+    console.log("STAGE 2 PROFILING REPORT");
+    console.log(`Stage 2 candidates: ${candidates.length}`);
+    console.log(`Stage 2 wall time: ${formatMs(stage2WallTimeMs)}`);
+    console.log(`Passed: ${stage2Profiles.filter(profile => profile.status === "passed").length}`);
+    console.log(`Rejected: ${stage2Profiles.filter(profile => profile.status === "rejected").length}`);
+    console.log(`Failed: ${stage2Profiles.filter(profile => profile.status === "failed").length}`);
+    console.table(stage2OperationSummary);
+    console.log("Slowest 20 Stage 2 stocks");
+    console.table(slowestStocks);
+    console.log("Top 5 chart fetch delays");
+    console.table(topChartDelays);
+    console.log("Top 5 catalyst/news delays");
+    console.table(topCatalystDelays);
+    console.log("Top 5 CPU bottlenecks");
+    console.table(topCpuBottlenecks);
+    console.log("Estimated Stage 2 durations at current concurrency");
+    console.table(estimatedStage2Durations);
     const averageApiResponseTimeMs = liveDataSuccess > 0 ? Math.round(totalFetchTimeMs / liveDataSuccess) : 0;
     const scannerPerformance = updateScannerPerformanceLedger(finalRanked);
+    const scanId = `scan-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+    queueCatalystsForScan(scanId, finalRanked);
 
     const scannerResponse = {
+      scanId,
       timestamp: new Date().toISOString(),
       scannedCount: candidates.length,
       passedCount: finalRanked.length,
@@ -2889,8 +3774,8 @@ app.get("/api/momentum-stocks", async (req, res) => {
         }
       },
       universeHealth: {
-        stage: "Stage 1: NSE universe -> NSE pre-open snapshot -> liquidity/volume filters -> top 500 (market cap deferred)",
-        stage2: "Stage 2: 500 stocks -> OHLCV/RS/RSI/MACD/breakout detection -> top 300",
+        stage: "Stage 1: NSE universe -> NSE pre-open snapshot -> lightweight candidate scoring -> top 300 (market cap deferred)",
+        stage2: "Stage 2: 300 stocks -> OHLCV/RS/RSI/MACD/breakout detection -> ranked live scanner results",
         provider: "NSE Direct",
         universeSource,
         nseUniverseCount,
@@ -2898,9 +3783,10 @@ app.get("/api/momentum-stocks", async (req, res) => {
         coreUniverseCount: coreUniverse.length,
         dynamicUniverseCount,
         watchlistCount: userUniverse.length,
+        top300CandidateCount: prequalifiedCandidates.length,
         top500CandidateCount: prequalifiedCandidates.length,
         stage2CandidateFloor: 30,
-        stage2CandidateCap: 500,
+        stage2CandidateCap: 300,
         stage2FloorQualifiedCount: thresholdQualifiedCandidates.length,
         final300ScannerCount: deepMomentumTop300.length,
         dataFailures: discoveryDataFailures,
@@ -2959,13 +3845,16 @@ app.get("/api/momentum-stocks", async (req, res) => {
       exclusions: exclusions, // Return summary exclusions details (One thing I would remove)
       marketRegime: {
         status: marketRegime === "Bull Market" || marketRegime === "Neutral Market" ? "Risk-On" : "Risk-Off",
+        regime: marketRegimeCode,
         regimeLabel: marketRegime,
         detectorLabel: regimeThresholds.label,
         activeThresholds: regimeThresholds,
         niftyPrice,
         niftyChangePercent: parseFloat(niftyChangePct.toFixed(2)),
-        statusText: niftyStatusText
+        statusText: niftyStatusText,
+        niftyRSComposite: parseFloat(niftyRSComposite.toFixed(2))
       },
+      scannerSections,
       highestConviction,
       volumeExplosion,
       freshBreakouts,
@@ -2983,8 +3872,24 @@ app.get("/api/momentum-stocks", async (req, res) => {
     } else {
       console.warn(`Skipping scanner result cache because Stage 1 quote success rate is ${(scannerQuoteSuccessRate * 100).toFixed(1)}%`);
     }
-    res.json(scannerResponse);
+    runtimeMetrics.scansCompleted++;
+    runtimeMetrics.lastScanDurationMs = Date.now() - scanStartedAt;
+    runtimeMetrics.lastScanCompletedAt = new Date().toISOString();
+    runtimeMetrics.lastScanMemoryMb = Math.round(process.memoryUsage().rss / 1024 / 1024);
+    completeScan?.(scannerResponse);
+    scannerInFlight = null;
+    res.json({
+      ...scannerResponse,
+      runtimeHealth: getRuntimeHealth()
+    });
   } catch (error) {
+    runtimeMetrics.scansFailed++;
+    runtimeMetrics.lastScanError = (error as Error).message || String(error);
+    runtimeMetrics.lastScanDurationMs = runtimeMetrics.lastScanStartedAt
+      ? Date.now() - new Date(runtimeMetrics.lastScanStartedAt).getTime()
+      : 0;
+    failScan?.(error);
+    scannerInFlight = null;
     console.error("Dashboard scan backend failed:", error);
     res.status(500).json({ error: "Quantitative momentum scanner failed to compile live indicators" });
   }
@@ -2999,6 +3904,7 @@ app.post("/api/analyze", async (req, res) => {
     return res.status(400).json({ error: "Ticker parameter is required" });
   }
 
+  try {
   // Fetch full history to compute robust indicators
   const history = await fetchLiveChart(ticker);
   const indicators = calculateIndicators(history, ticker);
@@ -3150,6 +4056,61 @@ Format the output as a valid JSON response:
       apiUsed: "Quant Fallback Engine"
     });
   }
+  } catch (error) {
+    console.error(`Analyze endpoint failed for ${ticker}:`, error);
+    return res.status(503).json({
+      ticker,
+      action: "HOLD",
+      confidence: 1,
+      reason: "Live OHLCV data is unavailable for this ticker right now. No AI analysis was generated because StockYaari does not use simulated fallback candles.",
+      apiUsed: "Live Data Guard"
+    });
+  }
+});
+
+app.get("/api/live-news/:ticker", async (req, res) => {
+  const ticker = String(req.params.ticker || "").trim().toUpperCase();
+  if (!ticker) {
+    return res.status(400).json({ error: "Ticker parameter is required" });
+  }
+
+  try {
+    const news = await getCachedNews(ticker);
+    return res.json(news);
+  } catch {
+    return res.json(getFallbackNews(ticker));
+  }
+});
+
+app.get("/api/catalyst-status/:scanId", (req, res) => {
+  cleanupCatalystScanRegistry();
+  const scanId = String(req.params.scanId || "");
+  const scanEntry = scanCatalystRegistry.get(scanId);
+  if (!scanEntry) {
+    res.status(404).json({
+      scanId,
+      error: "Catalyst scan not found or expired",
+      catalysts: {}
+    });
+    return;
+  }
+
+  const catalysts = scanEntry.tickers.reduce<Record<string, { catalystNewsReason: string; catalystStatus: CatalystStatus }>>((acc, ticker) => {
+    acc[ticker] = getCatalystResponse(ticker);
+    return acc;
+  }, {});
+
+  res.json({
+    scanId,
+    queuedTickers: scanEntry.tickers.length,
+    activeCatalystWorkers,
+    queueLength: catalystQueue.length,
+    catalysts
+  });
+});
+
+app.get("/api/health", (_req, res) => {
+  res.json(getRuntimeHealth());
 });
 
 // Serve frontend build output or hook into Vite dev server

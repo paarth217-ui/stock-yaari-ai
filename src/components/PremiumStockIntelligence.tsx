@@ -1,4 +1,4 @@
-import React, { FormEvent, MouseEvent as ReactMouseEvent, TouchEvent as ReactTouchEvent, useEffect, useMemo, useRef, useState } from "react";
+﻿import React, { FormEvent, MouseEvent as ReactMouseEvent, TouchEvent as ReactTouchEvent, useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
   BarChart3,
@@ -31,12 +31,17 @@ interface Props {
   loading: boolean;
   paperBalance: number;
   holdings: Holding[];
+  pendingLimitOrders?: Array<{ id: string; ticker: string; targetPrice: number; quantity: number; createdAt: string }>;
   stocksLatestPrices: Record<string, { currentPrice: number; name: string }>;
   onSelectTicker: (ticker: string) => void;
   onAddWatchlist: (ticker: string) => void;
   onRemoveWatchlist: (ticker: string) => void;
   onOpenPaperBuy: (ticker: string, price: number) => void;
+  onSellPosition?: (ticker: string, quantity: number, price: number) => void;
+  onCancelLimitOrder?: (id: string) => void;
   onRefresh: () => void;
+  newsData?: unknown;
+  newsLoading?: boolean;
 }
 
 const navItems = [
@@ -207,6 +212,7 @@ interface ScannerResponse {
     coreUniverseCount: number;
     dynamicUniverseCount: number;
     watchlistCount: number;
+    top300CandidateCount?: number;
     top500CandidateCount: number;
     stage2CandidateFloor?: number;
     stage2CandidateCap?: number;
@@ -2272,130 +2278,184 @@ export default function PremiumStockIntelligence({
               </aside>
             </section>
           ) : activeSection === "topPicks" ? (
-            <section>
-              <div id="top-picks-section" className="rounded-[28px] border border-[#00B7FF]/20 bg-[#081322] p-4 shadow-[0_24px_90px_rgba(0,0,0,.26)]">
-                <div className="mb-4 flex flex-col gap-3 xl:flex-row xl:items-center xl:justify-between">
-                  <div>
-                    <p className="text-xs font-black uppercase tracking-widest text-[#00B7FF]">Institutional Momentum Finder</p>
-                    <h2 className="text-2xl font-black">Top Picks Scanner</h2>
-                    <p className="text-sm text-slate-400">Compact ranked table with inline catalyst and diagnose panels. Live scanner data is used when available.</p>
-                  </div>
-                  <div className="flex flex-wrap gap-2 text-xs">
-                    <button onClick={() => fetchMomentumScanner(false)} className="rounded-2xl bg-[#00B7FF] px-4 py-2 font-black text-black">
-                      {scannerLoading ? "Scanning..." : "Run Scan"}
-                    </button>
-                    <span className="rounded-2xl border border-white/10 px-3 py-2 font-bold text-slate-400">Last scan: {lastScannerSync || "starting"}</span>
-                  </div>
+            <section className="space-y-4">
+              <div className="flex items-center justify-between gap-4">
+                <div>
+                  <p className="text-xs font-semibold uppercase tracking-widest text-cyan-400">Institutional Momentum Finder</p>
+                  <h2 className="text-2xl font-bold text-white">Top Picks Scanner</h2>
+                  <p className="mt-1 text-xs text-gray-400">Compact ranked table with inline catalyst and diagnose panels. Live scanner data is used when available.</p>
                 </div>
-
-                <div className="mb-3 flex gap-2 overflow-x-auto pb-1">
-                  {topPicksTabs.map(tab => (
-                    <button
-                      key={tab.id}
-                      type="button"
-                      onClick={() => {
-                        setActiveTopPicksTab(tab.id);
-                        setOpenCatalystSymbol(null);
-                        setOpenDiagnoseSymbol(null);
-                      }}
-                      className={`shrink-0 rounded-2xl border px-3 py-2 text-xs font-black transition ${activeTopPicksTab === tab.id ? "border-[#00B7FF]/40 bg-[#00B7FF]/10 text-[#00B7FF]" : "border-white/10 bg-white/[0.04] text-slate-300 hover:bg-white/[0.07]"}`}
-                    >
-                      {tab.label} <span className="ml-2 rounded-full bg-white/[0.08] px-2 py-0.5 text-[10px]">{tab.count}</span>
-                    </button>
-                  ))}
+                <div className="flex items-center gap-3">
+                  <button
+                    onClick={() => fetchMomentumScanner(false)}
+                    disabled={scannerLoading}
+                    className="shrink-0 rounded-lg bg-cyan-500 px-4 py-2 text-sm font-bold text-black transition-all hover:bg-cyan-400 disabled:cursor-not-allowed disabled:opacity-60"
+                  >
+                    {scannerLoading ? "Scanning..." : "Run Scan"}
+                  </button>
+                  {lastScannerSync && <span className="text-xs text-gray-500">Last scan: {lastScannerSync}</span>}
                 </div>
+              </div>
 
-                <div className="mb-3 grid grid-cols-1 gap-2 text-[11px] text-slate-300 xl:grid-cols-3">
-                  <div className="rounded-2xl border border-white/10 bg-white/[0.035] p-3">
-                    <strong className="block text-xs text-[#00B7FF]">Tier Logic</strong>
-                    <p className="mt-1">Tier A: final score &gt;= 85. Tier B: 75-84. Tier C: 65-74 emerging setup. Rejected: below 65.</p>
-                  </div>
-                  <div className="rounded-2xl border border-white/10 bg-white/[0.035] p-3">
-                    <strong className="block text-xs text-emerald-300">Entry Quality</strong>
-                    <p className="mt-1">A+: strong breakout with RVOL &gt;= 3.0 and close in top 20% of day range. A: good momentum with RVOL &gt;= 2.0. B: moderate volume with RVOL &gt;= 1.5. C/D: RVOL &lt; 1.5, high failure rate, avoid. Extended: price &gt;2.5 std above VWAP, wait for pullback.</p>
-                  </div>
-                  <div className="rounded-2xl border border-white/10 bg-white/[0.035] p-3">
-                    <strong className="block text-xs text-amber-200">Swing Upside</strong>
-                    <p className="mt-1">Calculated from live ATR trade plan: Target 2 minus entry, divided by entry. No fixed 18% cap.</p>
-                  </div>
+              <div className="flex flex-wrap gap-2">
+                {topPicksTabs.map(tab => (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => {
+                      setActiveTopPicksTab(tab.id);
+                      setOpenCatalystSymbol(null);
+                      setOpenDiagnoseSymbol(null);
+                    }}
+                    className={`flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition-all ${
+                      activeTopPicksTab === tab.id
+                        ? "border-blue-500 bg-blue-600 text-white"
+                        : "border-gray-700 bg-[#0d1117] text-gray-400 hover:border-gray-500"
+                    }`}
+                  >
+                    {tab.label}
+                    <span className="rounded bg-black/30 px-1.5 py-0.5 text-xs">{tab.count}</span>
+                  </button>
+                ))}
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 xl:grid-cols-3">
+                <div className="rounded-lg border border-gray-800 bg-[#0d1117] p-3">
+                  <p className="mb-1 text-xs font-semibold text-cyan-400">Tier Logic</p>
+                  <p className="text-xs text-gray-400">Tier A: final score &gt;= 85. Tier B: 75-84. Tier C: 70-74 emerging setup. Rejected: below 70.</p>
                 </div>
+                <div className="rounded-lg border border-gray-800 bg-[#0d1117] p-3">
+                  <p className="mb-1 text-xs font-semibold text-cyan-400">Entry Quality</p>
+                  <p className="text-xs text-gray-400">A+: strong breakout with RVOL &gt;= 3.0 and close in top 20% of day range. A: good momentum with RVOL &gt;= 2.0. B: moderate volume with RVOL &gt;= 1.5. C/D: RVOL &lt; 1.5, high failure rate, avoid.</p>
+                </div>
+                <div className="rounded-lg border border-gray-800 bg-[#0d1117] p-3">
+                  <p className="mb-1 text-xs font-semibold text-cyan-400">Swing Upside</p>
+                  <p className="text-xs text-gray-400">Calculated from live ATR trade plan: Target 2 minus entry, divided by entry. No fixed 18% cap.</p>
+                </div>
+              </div>
 
-                <div className="max-h-[calc(100vh-200px)] overflow-auto rounded-3xl border border-white/10">
-                  <table className="min-w-[1320px] w-full border-separate border-spacing-y-1 text-left text-xs">
-                    <thead className="sticky top-0 z-10 bg-[#081322] text-[10px] font-black uppercase tracking-wider text-slate-400">
-                      <tr>
-                        {["Rank", "Symbol & Sector", "Price", "Day Chg%", "RVOL", "Signal Bar", "Delivery%", "Intraday%", "Swing%(5D)", "Entry / Target", "R:R", "Action"].map(label => (
-                          <th key={label} className="px-3 py-3 whitespace-nowrap">{label}</th>
-                        ))}
+              <div className="overflow-hidden rounded-lg border border-gray-800 bg-[#0d1117]">
+                <div className="max-h-[calc(100vh-200px)] overflow-auto">
+                  <table className="w-full min-w-[1320px] text-xs">
+                    <thead>
+                      <tr className="border-b border-gray-800 text-left uppercase tracking-wider text-gray-500">
+                        <th className="px-3 py-2">Rank</th>
+                        <th className="px-3 py-2">Symbol & Sector</th>
+                        <th className="px-3 py-2 text-right">Price</th>
+                        <th className="px-3 py-2 text-right">Day Chg%</th>
+                        <th className="px-3 py-2 text-right">RVOL</th>
+                        <th className="px-3 py-2 text-center">Signal Bar</th>
+                        <th className="px-3 py-2 text-right">Delivery%</th>
+                        <th className="px-3 py-2 text-right">Intraday%</th>
+                        <th className="px-3 py-2 text-right">Swing% (5D)</th>
+                        <th className="px-3 py-2 text-right">Entry / Target</th>
+                        <th className="px-3 py-2 text-right">R:R</th>
+                        <th className="px-3 py-2 text-center">Action</th>
                       </tr>
                     </thead>
                     <tbody>
-                      {compactTabRows.map((row, index) => {
-                        const rank = index + 1;
-                        const score = scoreForTopPickTab(row, activeTopPicksTab);
-                        const isInZone = row.price >= row.entry;
-                        const signal = signalStrength(score);
-                        const rrClass = row.rr >= 3 ? "text-emerald-400" : row.rr >= 2 ? "text-amber-300" : "text-red-300";
-                        const intradayDim = activeTopPicksTab === "weekly" ? "opacity-40" : "";
-                        const swingDim = activeTopPicksTab === "intraday" ? "opacity-40" : "";
-                        return (
-                          <React.Fragment key={row.symbol}>
-                            <tr className="h-[60px] whitespace-nowrap text-slate-200">
-                              <td className="w-12 rounded-l-2xl bg-white/[0.04] px-3 py-2 font-black text-[#00B7FF]">{medal(rank)}</td>
-                              <td className="w-[200px] bg-white/[0.04] px-3 py-2">
-                                <button onClick={() => openStockDetail(`${row.symbol}.NS`)} className="block text-left">
-                                  <strong className="block text-sm text-white">{row.symbol}</strong>
-                                  <span className="block text-[11px] text-slate-500">{row.sector}</span>
-                                  <span className="mt-1 inline-block rounded-xl bg-[#00B7FF]/10 px-2 py-0.5 text-[10px] font-black text-[#00B7FF]">SUG BUY: {formatPrice(row.sugBuy)}</span>
-                                  <span className="ml-1 inline-block rounded-xl bg-white/[0.07] px-2 py-0.5 text-[10px] font-black text-slate-200">{row.qualificationTier || "Tier B"}</span>
-                                  <span className={`ml-1 inline-block rounded-xl px-2 py-0.5 text-[10px] font-black ${getEntryQualityClasses(row.entryQuality)}`}>Entry {row.entryQuality || "B"}</span>
-                                  {activeTopPicksTab === "breakouts" && <span className="ml-1 rounded-xl bg-emerald-400/10 px-2 py-0.5 text-[10px] font-black text-emerald-300">{row.breakoutStage}</span>}
-                                </button>
-                              </td>
-                              <td className="w-20 bg-white/[0.04] px-3 py-2 text-right font-bold">{formatPrice(row.price)}</td>
-                              <td className={`w-[70px] bg-white/[0.04] px-3 py-2 font-black ${row.dayChg >= 0 ? "text-emerald-400" : "text-red-400"}`}>{row.dayChg >= 0 ? "+" : ""}{row.dayChg.toFixed(2)}%</td>
-                              <td className="w-20 bg-white/[0.04] px-3 py-2"><strong>{row.rvol.toFixed(1)}x</strong><span className="block text-[10px] text-slate-500">{rvolBadge(row.rvol)}</span></td>
-                              <td className="w-40 bg-white/[0.04] px-3 py-2">
-                                <div className="flex items-center gap-2">
-                                  <div className="h-2 flex-1 overflow-hidden rounded-full bg-white/10"><div className="h-full rounded-full bg-emerald-400" style={{ width: `${Math.min(100, score)}%` }} /></div>
-                                  <strong className="text-emerald-400">{score}%</strong>
-                                </div>
-                                <div className="mt-1 flex items-center justify-between gap-2 text-[10px]"><span className="text-slate-500">{labelForTopPickTab(activeTopPicksTab)}</span><span className="font-black text-[#00B7FF]">{signal}</span></div>
-                              </td>
-                              <td className="w-20 bg-white/[0.04] px-3 py-2"><strong>{row.delivery.toFixed(0)}%</strong><span className="block text-[10px] text-slate-500">CLV: {row.clv.toFixed(2)}</span></td>
-                              <td className={`w-[75px] bg-white/[0.04] px-3 py-2 font-black ${intradayDim} ${row.intradayPct >= 0 ? "text-emerald-400" : "text-red-400"}`}>{row.intradayPct >= 0 ? "+" : ""}{row.intradayPct.toFixed(1)}%</td>
-                              <td className={`w-[75px] bg-white/[0.04] px-3 py-2 font-black ${swingDim} ${row.swingPct >= 0 ? "text-emerald-400" : "text-red-400"}`}>{row.swingPct >= 0 ? "+" : ""}{row.swingPct.toFixed(1)}%</td>
-                              <td className="w-[110px] bg-white/[0.04] px-3 py-2">
-                                {isInZone ? <span className="rounded-xl bg-emerald-400/10 px-2 py-1 text-[10px] font-black text-emerald-300">IN ZONE</span> : <><span className="block">IN: {formatPrice(row.entry)}</span><span className="block text-slate-500">TG: {formatPrice(row.target)}</span></>}
-                              </td>
-                              <td className={`w-[60px] bg-white/[0.04] px-3 py-2 font-black ${rrClass}`}>{row.rr.toFixed(1)}:1</td>
-                              <td className="w-[120px] rounded-r-2xl bg-white/[0.04] px-3 py-2">
-                                  <div className="flex flex-wrap items-center gap-1">
-                                  <button onClick={() => openStockDetail(`${row.symbol}.NS`)} className="rounded-xl border border-white/10 px-2 py-1 text-[10px] font-black text-slate-300">VIEW</button>
-                                  <button onClick={() => onAddWatchlist(`${row.symbol}.NS`)} className="rounded-xl border border-white/10 px-2 py-1 text-[10px] font-black text-[#00B7FF]">+</button>
-                                  <button onClick={() => void toggleCatalyst(row)} className="rounded-xl border border-white/10 px-2 py-1 text-[10px] font-black text-amber-200">NEWS</button>
-                                  <button onClick={() => toggleDiagnose(row)} className="rounded-xl bg-[#00B7FF] px-2 py-1 text-[10px] font-black text-black">DIAGNOSE</button>
-                                </div>
-                              </td>
-                            </tr>
-                            {openCatalystSymbol === row.symbol && (
-                              <tr>
-                                <td colSpan={12} className="px-0 py-1">
-                                  <div className="rounded-2xl border border-amber-400/20 bg-amber-400/[0.08] px-4 py-3 text-sm text-amber-100 transition-all duration-150">
-                                    <strong>📢 CATALYST — </strong>{loadingCatalyst === row.symbol ? "Fetching catalyst..." : catalystCache[row.symbol] || "Fetching catalyst..."}
+                      {compactTabRows.length === 0 ? (
+                        <tr>
+                          <td colSpan={12} className="px-3 py-8 text-center text-gray-600">
+                            {scannerLoading ? "Scanning market..." : "Click Run Scan to load results"}
+                          </td>
+                        </tr>
+                      ) : (
+                        compactTabRows.map((row, index) => {
+                          const rank = index + 1;
+                          const score = scoreForTopPickTab(row, activeTopPicksTab) ?? 0;
+                          const entry = row.entry ?? row.price;
+                          const target = row.target ?? row.price;
+                          const rr = row.rr ?? 0;
+                          const delivery = row.delivery ?? 0;
+                          const clv = row.clv ?? 0;
+                          const intradayPct = row.intradayPct ?? row.dayChg;
+                          const swingPct = row.swingPct ?? 0;
+                          const isInZone = row.price >= entry;
+                          const signal = signalStrength(score);
+                          const rrClass = rr >= 3 ? "text-emerald-400" : rr >= 2 ? "text-amber-300" : "text-red-300";
+                          const intradayDim = activeTopPicksTab === "weekly" ? "opacity-40" : "";
+                          const swingDim = activeTopPicksTab === "intraday" ? "opacity-40" : "";
+
+                          return (
+                            <React.Fragment key={row.symbol}>
+                              <tr className="border-b border-gray-800/50 text-slate-200 transition-colors hover:bg-white/[0.05]">
+                                <td className="px-3 py-2 font-mono text-gray-500">{medal(rank)}</td>
+                                <td className="px-3 py-2">
+                                  <button onClick={() => openStockDetail(`${row.symbol}.NS`)} className="block text-left">
+                                    <div className="font-bold text-white">{row.symbol}</div>
+                                    <div className="text-gray-500">{row.sector}</div>
+                                    <span className="mt-1 inline-block rounded-xl bg-[#00B7FF]/10 px-2 py-0.5 text-[10px] font-black text-[#00B7FF]">SUG BUY: {formatPrice(row.sugBuy ?? entry)}</span>
+                                    <span className="ml-1 inline-block rounded-xl bg-white/[0.07] px-2 py-0.5 text-[10px] font-black text-slate-200">{row.qualificationTier || "Tier B"}</span>
+                                    <span className={`ml-1 inline-block rounded-xl px-2 py-0.5 text-[10px] font-black ${getEntryQualityClasses(row.entryQuality)}`}>Entry {row.entryQuality || "B"}</span>
+                                  </button>
+                                </td>
+                                <td className="px-3 py-2 text-right font-mono text-white">{formatPrice(row.price)}</td>
+                                <td className={`px-3 py-2 text-right font-mono ${row.dayChg >= 0 ? "text-green-400" : "text-red-400"}`}>
+                                  {row.dayChg >= 0 ? "+" : ""}{row.dayChg.toFixed(2)}%
+                                </td>
+                                <td className="px-3 py-2 text-right">
+                                  <span className={`rounded px-1.5 py-0.5 font-mono text-xs ${row.rvol >= 3 ? "border border-green-500/40 bg-green-500/20 text-green-400" : row.rvol >= 2 ? "border border-blue-500/40 bg-blue-500/20 text-blue-400" : row.rvol >= 1.5 ? "border border-yellow-500/40 bg-yellow-500/20 text-yellow-400" : "border border-gray-600 bg-gray-500/20 text-gray-400"}`}>
+                                    {row.rvol.toFixed(2)}x
+                                  </span>
+                                </td>
+                                <td className="px-3 py-2">
+                                  <div className="h-1.5 w-full rounded-full bg-gray-800">
+                                    <div className="h-1.5 rounded-full bg-cyan-400" style={{ width: `${Math.min(score, 100)}%` }} />
+                                  </div>
+                                  <div className="mt-1 flex items-center justify-between gap-2 text-[10px]">
+                                    <span className="text-slate-500">{labelForTopPickTab(activeTopPicksTab)}</span>
+                                    <span className="font-black text-[#00B7FF]">{signal}</span>
+                                  </div>
+                                </td>
+                                <td className="px-3 py-2 text-right text-gray-300">
+                                  {delivery.toFixed(1)}%
+                                  <span className="block text-[10px] text-slate-500">CLV: {clv.toFixed(2)}</span>
+                                </td>
+                                <td className={`px-3 py-2 text-right font-black ${intradayDim} ${intradayPct >= 0 ? "text-emerald-400" : "text-red-400"}`}>
+                                  {intradayPct >= 0 ? "+" : ""}{intradayPct.toFixed(1)}%
+                                </td>
+                                <td className={`px-3 py-2 text-right font-black ${swingDim} ${swingPct >= 0 ? "text-emerald-400" : "text-red-400"}`}>
+                                  {swingPct >= 0 ? "+" : ""}{swingPct.toFixed(1)}%
+                                </td>
+                                <td className="px-3 py-2 text-right font-mono text-gray-300">
+                                  {isInZone ? (
+                                    <span className="rounded-xl bg-emerald-400/10 px-2 py-1 text-[10px] font-black text-emerald-300">IN ZONE</span>
+                                  ) : (
+                                    <>
+                                      <span className="block">IN: {formatPrice(entry)}</span>
+                                      <span className="block text-slate-500">TG: {formatPrice(target)}</span>
+                                    </>
+                                  )}
+                                </td>
+                                <td className={`px-3 py-2 text-right font-black ${rrClass}`}>{rr.toFixed(1)}:1</td>
+                                <td className="px-3 py-2 text-center">
+                                  <div className="flex flex-wrap items-center justify-center gap-1">
+                                    <button onClick={() => openStockDetail(`${row.symbol}.NS`)} className="rounded-xl border border-white/10 px-2 py-1 text-[10px] font-black text-slate-300">VIEW</button>
+                                    <button onClick={() => onAddWatchlist(`${row.symbol}.NS`)} className="rounded-xl border border-white/10 px-2 py-1 text-[10px] font-black text-[#00B7FF]">+</button>
+                                    <button onClick={() => void toggleCatalyst(row)} className="rounded-xl border border-white/10 px-2 py-1 text-[10px] font-black text-amber-200">NEWS</button>
+                                    <button onClick={() => toggleDiagnose(row)} className="rounded-xl bg-[#00B7FF] px-2 py-1 text-[10px] font-black text-black">DIAGNOSE</button>
                                   </div>
                                 </td>
                               </tr>
-                            )}
-                            {openDiagnoseSymbol === row.symbol && <DiagnosePanel row={row} />}
-                          </React.Fragment>
-                        );
-                      })}
+                              {openCatalystSymbol === row.symbol && (
+                                <tr>
+                                  <td colSpan={12} className="px-0 py-1">
+                                    <div className="rounded-2xl border border-amber-400/20 bg-amber-400/[0.08] px-4 py-3 text-sm text-amber-100 transition-all duration-150">
+                                      <strong>📢 CATALYST — </strong>{loadingCatalyst === row.symbol ? "Fetching catalyst..." : catalystCache[row.symbol] || "Fetching catalyst..."}
+                                    </div>
+                                  </td>
+                                </tr>
+                              )}
+                              {openDiagnoseSymbol === row.symbol && <DiagnosePanel row={row} />}
+                            </React.Fragment>
+                          );
+                        })
+                      )}
                     </tbody>
                   </table>
                 </div>
               </div>
-
             </section>
           ) : activeSection === "watchlist" ? (
             <section className="space-y-3">
@@ -2682,24 +2742,24 @@ export default function PremiumStockIntelligence({
           </section>
 
           {dashboardFocusPick && (
-            <section className="mt-5 grid grid-cols-1 gap-4 xl:grid-cols-[1fr_340px]">
+            <section className="mt-5 grid grid-cols-1 gap-4 xl:grid-cols-[minmax(0,1fr)_minmax(320px,340px)]">
               <div className="space-y-4">
                 <div className="rounded-[28px] border border-[#00B7FF]/20 bg-[#081322] p-5 shadow-[0_24px_90px_rgba(0,0,0,.26)]">
-                  <div className="mb-4 flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
-                    <div className="flex min-w-0 items-center gap-4">
-                      <div className="grid h-16 w-16 shrink-0 place-items-center rounded-3xl bg-gradient-to-br from-[#F8C15C] to-[#0B63CE] text-xl font-black text-white">
+                  <div className="mb-4 flex min-w-0 flex-col gap-3 xl:flex-row xl:items-center xl:justify-between">
+                    <div className="flex min-w-0 items-center gap-3">
+                      <div className="grid h-14 w-14 shrink-0 place-items-center rounded-3xl bg-gradient-to-br from-[#F8C15C] to-[#0B63CE] text-lg font-black text-white">
                         {dashboardFocusStock ? getLogoText(dashboardFocusStock) : stripExchangeSuffix(dashboardFocusPick.ticker).slice(0, 2)}
                       </div>
                       <div className="min-w-0">
                         <p className="text-xs font-black uppercase tracking-widest text-[#00B7FF]">Dashboard Stock Intelligence</p>
-                        <h2 className="truncate text-2xl font-black">{dashboardFocusStock?.name || dashboardFocusPick.name}</h2>
-                        <p className="text-sm text-slate-400">{dashboardFocusPick.ticker} | {dashboardFocusStock?.sector || dashboardFocusPick.sector || "General"}</p>
+                        <h2 className="truncate text-xl font-black lg:text-2xl">{dashboardFocusStock?.name || dashboardFocusPick.name}</h2>
+                        <p className="truncate text-sm text-slate-400">{dashboardFocusPick.ticker} | {dashboardFocusStock?.sector || dashboardFocusPick.sector || "General"}</p>
                       </div>
                     </div>
-                    <div className="flex flex-wrap items-center gap-2">
-                      <div className="rounded-2xl bg-white/[0.04] px-4 py-2 text-right">
+                    <div className="flex shrink-0 flex-wrap items-center gap-2 xl:flex-nowrap">
+                      <div className="rounded-2xl bg-white/[0.04] px-3 py-2 text-right">
                         <span className="block text-xs text-slate-500">Current Price</span>
-                        <strong className="text-xl text-white">{formatPrice(dashboardFocusStock?.currentPrice || dashboardFocusPick.currentPrice, dashboardFocusStock?.currency || "INR")}</strong>
+                        <strong className="text-lg text-white">{formatPrice(dashboardFocusStock?.currentPrice || dashboardFocusPick.currentPrice, dashboardFocusStock?.currency || "INR")}</strong>
                         <span className={`block text-xs font-black ${(dashboardFocusStock?.changePercent ?? dashboardFocusPick.changePercent) >= 0 ? "text-emerald-400" : "text-red-400"}`}>
                           {(dashboardFocusStock?.changePercent ?? dashboardFocusPick.changePercent) >= 0 ? "+" : ""}{(dashboardFocusStock?.changePercent ?? dashboardFocusPick.changePercent).toFixed(2)}%
                         </span>
@@ -2707,14 +2767,14 @@ export default function PremiumStockIntelligence({
                       <button
                         type="button"
                         onClick={() => watchlist.includes(dashboardFocusPick.ticker) ? onRemoveWatchlist(dashboardFocusPick.ticker) : onAddWatchlist(dashboardFocusPick.ticker)}
-                        className="rounded-2xl border border-[#00B7FF]/30 bg-[#00B7FF]/10 px-4 py-3 text-sm font-black text-[#00B7FF] hover:bg-[#00B7FF]/15"
+                        className="whitespace-nowrap rounded-2xl border border-[#00B7FF]/30 bg-[#00B7FF]/10 px-3 py-2 text-xs font-black text-[#00B7FF] hover:bg-[#00B7FF]/15"
                       >
                         {watchlist.includes(dashboardFocusPick.ticker) ? "Remove Watchlist" : "Add to Watchlist"}
                       </button>
                       <button
                         type="button"
                         onClick={() => openStockDetail(dashboardFocusPick.ticker)}
-                        className="rounded-2xl bg-[#00B7FF] px-4 py-3 text-sm font-black text-black hover:bg-[#4ccfff]"
+                        className="whitespace-nowrap rounded-2xl bg-[#00B7FF] px-3 py-2 text-xs font-black text-black hover:bg-[#4ccfff]"
                       >
                         View Full Detail
                       </button>
@@ -2788,16 +2848,16 @@ export default function PremiumStockIntelligence({
                 </div>
               </div>
 
-              <aside className="space-y-4">
+              <aside className="min-w-0 space-y-4 xl:min-w-[320px]">
                 <div className="rounded-[28px] border border-white/10 bg-[#0A1728]/80 p-4">
                   <h3 className="mb-3 flex items-center gap-2 text-sm font-black"><Target className="text-[#00B7FF]" /> AI Trade Plan</h3>
-                  <div className="grid grid-cols-2 gap-2 text-xs">
-                    <div className="rounded-2xl bg-white/[0.04] p-3"><span className="block text-slate-400">Entry</span><strong className="text-[#00B7FF]">{formatPrice(dashboardFocusPlan?.entry || dashboardFocusPick.entryPrice, dashboardFocusStock?.currency || "INR")}</strong></div>
-                    <div className="rounded-2xl bg-white/[0.04] p-3"><span className="block text-slate-400">Stop Loss</span><strong className="text-amber-400">{formatPrice(dashboardFocusPlan?.stopLoss || dashboardFocusPick.stopLoss, dashboardFocusStock?.currency || "INR")}</strong></div>
-                    <div className="rounded-2xl bg-white/[0.04] p-3"><span className="block text-slate-400">Target 1</span><strong className="text-emerald-400">{formatPrice(dashboardFocusPlan?.target1 || dashboardFocusPick.target1, dashboardFocusStock?.currency || "INR")}</strong></div>
-                    <div className="rounded-2xl bg-white/[0.04] p-3"><span className="block text-slate-400">Target 2</span><strong className="text-emerald-400">{formatPrice(dashboardFocusPlan?.target2 || dashboardFocusPick.target2, dashboardFocusStock?.currency || "INR")}</strong></div>
-                    <div className="rounded-2xl bg-white/[0.04] p-3"><span className="block text-slate-400">Risk Reward</span><strong>{dashboardFocusPlan?.rr || dashboardFocusPick.riskReward || "--"}</strong></div>
-                    <div className="rounded-2xl bg-white/[0.04] p-3"><span className="block text-slate-400">Holding Period</span><strong>{dashboardFocusPlan?.holdingPeriod || "Swing"}</strong></div>
+                  <div className="grid grid-cols-1 gap-2 text-xs">
+                    <div className="trade-plan-row rounded-2xl bg-white/[0.04] px-3 py-2"><span className="text-slate-400">Entry</span><strong className="text-[#00B7FF]">{formatPrice(dashboardFocusPlan?.entry || dashboardFocusPick.entryPrice, dashboardFocusStock?.currency || "INR")}</strong></div>
+                    <div className="trade-plan-row rounded-2xl bg-white/[0.04] px-3 py-2"><span className="text-slate-400">Stop Loss</span><strong className="text-amber-400">{formatPrice(dashboardFocusPlan?.stopLoss || dashboardFocusPick.stopLoss, dashboardFocusStock?.currency || "INR")}</strong></div>
+                    <div className="trade-plan-row rounded-2xl bg-white/[0.04] px-3 py-2"><span className="text-slate-400">Target 1</span><strong className="text-emerald-400">{formatPrice(dashboardFocusPlan?.target1 || dashboardFocusPick.target1, dashboardFocusStock?.currency || "INR")}</strong></div>
+                    <div className="trade-plan-row rounded-2xl bg-white/[0.04] px-3 py-2"><span className="text-slate-400">Target 2</span><strong className="text-emerald-400">{formatPrice(dashboardFocusPlan?.target2 || dashboardFocusPick.target2, dashboardFocusStock?.currency || "INR")}</strong></div>
+                    <div className="trade-plan-row rounded-2xl bg-white/[0.04] px-3 py-2"><span className="text-slate-400">Risk Reward</span><strong>{dashboardFocusPlan?.rr || dashboardFocusPick.riskReward || "--"}</strong></div>
+                    <div className="trade-plan-row rounded-2xl bg-white/[0.04] px-3 py-2"><span className="text-slate-400">Holding Period</span><strong>{dashboardFocusPlan?.holdingPeriod || "Swing"}</strong></div>
                   </div>
                   <button onClick={() => onOpenPaperBuy(dashboardFocusPick.ticker, dashboardFocusStock?.currentPrice || dashboardFocusPick.currentPrice)} className="mt-3 flex w-full items-center justify-center gap-2 rounded-2xl bg-emerald-500 py-3 text-sm font-black text-black">
                     <Zap size={16} /> Execute Paper Buy
@@ -2805,9 +2865,9 @@ export default function PremiumStockIntelligence({
                 </div>
 
                 <div className="rounded-[28px] border border-white/10 bg-[#0A1728]/80 p-5">
-                  <div className="mb-3 flex items-center justify-between">
-                    <h3 className="flex items-center gap-2 text-sm font-black"><Newspaper size={16} className="text-[#00B7FF]" /> News & Sentiment</h3>
-                    <span className="text-xs font-black text-emerald-400">Positive {dashboardFocusStock?.sentiment?.score || 78}/100</span>
+                  <div className="mb-3 flex min-w-0 flex-wrap items-center justify-between gap-2">
+                    <h3 className="flex min-w-0 items-center gap-2 text-sm font-black"><Newspaper size={16} className="shrink-0 text-[#00B7FF]" /> <span className="min-w-0">News & Sentiment</span></h3>
+                    <span className="max-w-full break-words text-xs font-black text-emerald-400">Positive {dashboardFocusStock?.sentiment?.score || 78}/100</span>
                   </div>
                   <div className="space-y-3">
                     {(dashboardFocusNews.length ? dashboardFocusNews : [
@@ -2831,10 +2891,10 @@ export default function PremiumStockIntelligence({
                     {watchlist.slice(0, 5).map(ticker => {
                       const watched = stocks.find(item => tickersMatch(item.ticker, ticker));
                       return (
-                        <button key={`dash-watch-${ticker}`} onClick={() => openStockDetail(watched?.ticker || ticker)} className="grid w-full grid-cols-[1fr_auto] rounded-2xl bg-white/[0.04] p-3 text-left hover:bg-white/[0.07]">
+                        <button key={`dash-watch-${ticker}`} onClick={() => openStockDetail(watched?.ticker || ticker)} className="compact-fit-row w-full min-w-0 rounded-2xl bg-white/[0.04] p-3 text-left hover:bg-white/[0.07]">
                           <span>
                             <strong className="block text-white">{stripExchangeSuffix(watched?.ticker || ticker)}</strong>
-                            <span className="text-slate-500">{watched?.name || "Saved ticker"}</span>
+                            <span className="block truncate text-slate-500">{watched?.name || "Saved ticker"}</span>
                           </span>
                           <strong className={watched && watched.changePercent >= 0 ? "text-emerald-400" : watched && watched.changePercent < 0 ? "text-red-400" : "text-slate-400"}>
                             {watched ? `${watched.changePercent >= 0 ? "+" : ""}${watched.changePercent.toFixed(2)}%` : "--"}
@@ -2928,12 +2988,12 @@ export default function PremiumStockIntelligence({
               </div>
 
               <div className="rounded-[28px] border border-white/10 bg-[#0A1728]/80 p-4 shadow-[0_18px_70px_rgba(0,0,0,.22)]">
-                <div className="mb-3 flex items-center justify-between">
-                  <div>
+                <div className="mb-3 flex min-w-0 flex-wrap items-center justify-between gap-3">
+                  <div className="min-w-0">
                     <h3 className="text-lg font-black">Top 5 Picks of the Day</h3>
-                    <p className="text-xs text-slate-400">Live scanner context stays visible while reviewing {stripExchangeSuffix(activeStock.ticker)}.</p>
+                    <p className="truncate text-xs text-slate-400">Live scanner context stays visible while reviewing {stripExchangeSuffix(activeStock.ticker)}.</p>
                   </div>
-                  <button onClick={() => navigate("topPicks")} className="rounded-2xl border border-white/10 px-3 py-2 text-xs font-black text-[#00B7FF]">View All Picks</button>
+                  <button onClick={() => navigate("topPicks")} className="shrink-0 rounded-2xl border border-white/10 px-3 py-2 text-xs font-black text-[#00B7FF]">View All Picks</button>
                 </div>
                 <div className="grid grid-cols-1 gap-3 md:grid-cols-5">
                   {topScannerPicks.map((pick, index) => (
@@ -2960,7 +3020,7 @@ export default function PremiumStockIntelligence({
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 gap-4 xl:grid-cols-[1fr_340px]">
+              <div className="grid grid-cols-1 gap-4 xl:grid-cols-[minmax(0,1fr)_minmax(320px,340px)]">
               <div className="hidden">
                 <div className="rounded-[28px] border border-white/10 bg-[#0A1728]/80 p-5">
                   <div className="mb-5 flex items-center gap-4">
@@ -3000,7 +3060,7 @@ export default function PremiumStockIntelligence({
                 </div>
               </div>
 
-              <div className="space-y-4">
+              <div className="min-w-0 space-y-4">
                 <div className="grid grid-cols-1 gap-4 2xl:grid-cols-[1fr_330px]">
                   <PriceChart stock={activeStock} />
                   <div className="rounded-[28px] border border-white/10 bg-[#0A1728]/80 p-5">
@@ -3051,7 +3111,7 @@ export default function PremiumStockIntelligence({
                 </div>
               </div>
 
-              <div className="space-y-4">
+              <div className="min-w-0 space-y-4 xl:min-w-[320px]">
                 <div className="hidden rounded-[28px] border border-white/10 bg-[#0A1728]/80 p-5">
                   <h3 className="mb-4 flex items-center gap-2 text-lg font-black"><Bot className="text-[#00B7FF]" /> AI Analyst Co-pilot</h3>
                   <div className="flex items-center gap-4">
@@ -3082,23 +3142,23 @@ export default function PremiumStockIntelligence({
 
                 <div className="rounded-[28px] border border-white/10 bg-[#0A1728]/80 p-5">
                   <h3 className="mb-4 flex items-center gap-2 text-sm font-black"><Target className="text-[#00B7FF]" /> AI Trade Plan</h3>
-                  <div className="space-y-3 text-sm">
-                    <div className="flex justify-between"><span className="text-slate-400">Entry</span><strong className="text-[#00B7FF]">{formatPrice(activeDetailPlan?.entry, activeStock.currency)}</strong></div>
-                    <div className="flex justify-between"><span className="text-slate-400">Stop Loss</span><strong className="text-amber-400">{formatPrice(activeDetailPlan?.stopLoss, activeStock.currency)}</strong></div>
-                    <div className="flex justify-between"><span className="text-slate-400">Target 1</span><strong className="text-emerald-400">{formatPrice(activeDetailPlan?.target1, activeStock.currency)}</strong></div>
-                    <div className="flex justify-between"><span className="text-slate-400">Target 2</span><strong className="text-emerald-400">{formatPrice(activeDetailPlan?.target2, activeStock.currency)}</strong></div>
-                    <div className="flex justify-between"><span className="text-slate-400">Risk Reward</span><strong>{activeDetailPlan?.rr || "--"}</strong></div>
-                    <div className="flex justify-between"><span className="text-slate-400">ATR Used</span><strong>{formatPrice(activeDetailPlan?.atr, activeStock.currency)}</strong></div>
-                    <div className="flex justify-between"><span className="text-slate-400">Holding Period</span><strong>{activeDetailPlan?.holdingPeriod || "Swing"}</strong></div>
+                  <div className="space-y-2 text-sm">
+                    <div className="trade-plan-row rounded-2xl bg-white/[0.04] px-3 py-2"><span className="text-slate-400">Entry</span><strong className="text-[#00B7FF]">{formatPrice(activeDetailPlan?.entry, activeStock.currency)}</strong></div>
+                    <div className="trade-plan-row rounded-2xl bg-white/[0.04] px-3 py-2"><span className="text-slate-400">Stop Loss</span><strong className="text-amber-400">{formatPrice(activeDetailPlan?.stopLoss, activeStock.currency)}</strong></div>
+                    <div className="trade-plan-row rounded-2xl bg-white/[0.04] px-3 py-2"><span className="text-slate-400">Target 1</span><strong className="text-emerald-400">{formatPrice(activeDetailPlan?.target1, activeStock.currency)}</strong></div>
+                    <div className="trade-plan-row rounded-2xl bg-white/[0.04] px-3 py-2"><span className="text-slate-400">Target 2</span><strong className="text-emerald-400">{formatPrice(activeDetailPlan?.target2, activeStock.currency)}</strong></div>
+                    <div className="trade-plan-row rounded-2xl bg-white/[0.04] px-3 py-2"><span className="text-slate-400">Risk Reward</span><strong>{activeDetailPlan?.rr || "--"}</strong></div>
+                    <div className="trade-plan-row rounded-2xl bg-white/[0.04] px-3 py-2"><span className="text-slate-400">ATR Used</span><strong>{formatPrice(activeDetailPlan?.atr, activeStock.currency)}</strong></div>
+                    <div className="trade-plan-row rounded-2xl bg-white/[0.04] px-3 py-2"><span className="text-slate-400">Holding Period</span><strong>{activeDetailPlan?.holdingPeriod || "Swing"}</strong></div>
                   </div>
                   <button onClick={() => onOpenPaperBuy(activeStock.ticker, activeStock.currentPrice)} className="mt-5 flex w-full items-center justify-center gap-2 rounded-2xl bg-emerald-500 py-3 text-sm font-black text-black">
                     <Zap size={16} /> Execute Paper Buy
                   </button>
                 </div>
                 <div className="rounded-[28px] border border-white/10 bg-[#0A1728]/80 p-5">
-                  <div className="mb-3 flex items-center justify-between">
-                    <h3 className="flex items-center gap-2 text-sm font-black"><Newspaper size={16} className="text-[#00B7FF]" /> News & Sentiment</h3>
-                    <span className="text-xs font-black text-emerald-400">Positive {activeStock.sentiment?.score || 78}/100</span>
+                  <div className="mb-3 flex min-w-0 flex-wrap items-center justify-between gap-2">
+                    <h3 className="flex min-w-0 items-center gap-2 text-sm font-black"><Newspaper size={16} className="shrink-0 text-[#00B7FF]" /> <span className="min-w-0">News & Sentiment</span></h3>
+                    <span className="max-w-full break-words text-xs font-black text-emerald-400">Positive {activeStock.sentiment?.score || 78}/100</span>
                   </div>
                   <div className="space-y-3">
                     {(positiveNews.length ? positiveNews : activeStock.sentiment?.headlines || []).slice(0, 2).map((headline, index) => (
@@ -3118,12 +3178,12 @@ export default function PremiumStockIntelligence({
                     {watchlist.slice(0, 5).map(ticker => {
                       const watched = stocks.find(item => tickersMatch(item.ticker, ticker));
                       return (
-                        <button key={`detail-watch-${ticker}`} onClick={() => openStockDetail(watched?.ticker || ticker)} className="grid w-full grid-cols-[1fr_auto] rounded-2xl bg-white/[0.04] p-3 text-left hover:bg-white/[0.07]">
+                        <button key={`detail-watch-${ticker}`} onClick={() => openStockDetail(watched?.ticker || ticker)} className="compact-fit-row w-full min-w-0 rounded-2xl bg-white/[0.04] p-3 text-left hover:bg-white/[0.07]">
                           <span>
                             <strong className="block text-white">{stripExchangeSuffix(watched?.ticker || ticker)}</strong>
-                            <span className="text-slate-500">{watched?.name || "Saved ticker"}</span>
+                            <span className="block truncate text-slate-500">{watched?.name || "Saved ticker"}</span>
                           </span>
-                          <strong className={watched && watched.changePercent >= 0 ? "text-emerald-400" : "text-slate-400"}>
+                          <strong className={watched && watched.changePercent >= 0 ? "text-emerald-400" : watched && watched.changePercent < 0 ? "text-red-400" : "text-slate-400"}>
                             {watched ? `${watched.changePercent >= 0 ? "+" : ""}${watched.changePercent.toFixed(2)}%` : "--"}
                           </strong>
                         </button>

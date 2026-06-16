@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { StockData, MarketSummary, AIAnalysis, Holding, PaperTransaction, AISignalLog, EquityCurvePoint } from "./types";
 import MarketIndicesHeader from "./components/MarketIndicesHeader";
 import TopGainersDiscovery from "./components/TopGainersDiscovery";
@@ -13,6 +13,30 @@ import { AlertTriangle, BarChart3, BriefcaseBusiness, X, Zap } from "lucide-reac
 
 const INITIAL_WATCHLIST = ["HINDCOPPER.NS", "STLTECH.NS", "ADANIENT.NS", "RELIANCE.NS", "TCS.NS"];
 
+export type PendingLimitOrder = {
+  id: string;
+  ticker: string;
+  name: string;
+  targetPrice: number;
+  quantity: number;
+  createdAt: string;
+};
+
+type NewsResult = {
+  headlines: string[];
+  sentimentScore: number;
+  sentimentLabel: "POSITIVE" | "NEUTRAL" | "NEGATIVE";
+  source: "live" | "fallback";
+  fetchedAt: number;
+};
+
+const NEWS_CACHE_TTL_MS = 15 * 60 * 1000;
+
+function applySentimentAdjustment(baseConfidence: number, sentimentScore: number): number {
+  const adjustment = Math.round(sentimentScore * 1.5);
+  return Math.min(10, Math.max(1, baseConfidence + adjustment));
+}
+
 function readStoredValue<T>(key: string, fallback: T): T {
   try {
     const saved = localStorage.getItem(key);
@@ -21,6 +45,169 @@ function readStoredValue<T>(key: string, fallback: T): T {
     localStorage.removeItem(key);
     return fallback;
   }
+}
+
+function LiveNewsPanel({ news, loading, analysis }: { news: NewsResult | null; loading: boolean; analysis: AIAnalysis | null }) {
+  const sourceLabel = news?.source === "live" ? "LIVE" : "LOCAL CATALYST";
+  const sourceClass = news?.source === "live" ? "border-emerald-400 text-emerald-300" : "border-amber-400 text-amber-300";
+  const sentimentClass = !news ? "text-slate-400" : news.sentimentScore > 0.3 ? "text-emerald-300" : news.sentimentScore < -0.3 ? "text-red-300" : "text-amber-300";
+  const adjustedConfidence = news && analysis
+    ? applySentimentAdjustment(analysis.confidence, news.sentimentScore)
+    : null;
+
+  return (
+    <section className="rounded-xl border border-[#0d2040] bg-[#030712] p-4 font-mono text-xs text-[#c8d8e8]">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#0d2040] pb-3">
+        <span className="font-black uppercase tracking-[0.22em] text-[#00d4ff]">Live News Feed</span>
+        <div className="flex flex-wrap gap-2">
+          {news && <span className={`border px-2 py-1 text-[10px] font-black uppercase tracking-widest ${sentimentClass}`}>{news.sentimentLabel}</span>}
+          {news && <span className={`border px-2 py-1 text-[10px] font-black uppercase tracking-widest ${sourceClass}`}>{sourceLabel}</span>}
+        </div>
+      </div>
+      <div className="space-y-2 py-3">
+        {loading && !news ? (
+          <p className="font-black uppercase tracking-[0.2em] text-[#8899aa]">FETCHING NEWS FEED...</p>
+        ) : (
+          (news?.headlines?.length ? news.headlines : ["No recent catalyst data available."]).map(headline => (
+            <p key={headline} className="leading-5 text-[#c8d8e8]">- {headline}</p>
+          ))
+        )}
+      </div>
+      <div className="flex flex-wrap justify-between gap-3 border-t border-[#0d2040] pt-3 text-[10px] uppercase tracking-[0.2em]">
+        <span className={sentimentClass}>Sentiment score {news ? news.sentimentScore.toFixed(2) : "--"}</span>
+        <span className="text-[#00d4ff]">Adjusted confidence {adjustedConfidence ?? "--"}</span>
+      </div>
+    </section>
+  );
+}
+
+type SignalAlert = {
+  key: string;
+  ticker: string;
+  type: "BUY SIGNAL" | "VOLUME ALERT" | "NEWS CATALYST";
+  color: string;
+  stock: StockData;
+  news?: NewsResult;
+  time: string;
+};
+
+function StockSignalBar({
+  stocks,
+  newsData,
+  dismissed,
+  onDismiss,
+  onSelectTicker
+}: {
+  stocks: StockData[];
+  newsData: Record<string, NewsResult>;
+  dismissed: boolean;
+  onDismiss: () => void;
+  onSelectTicker: (ticker: string) => void;
+}) {
+  const [activeIndex, setActiveIndex] = useState(0);
+  const activeKeysRef = useRef<Set<string>>(new Set());
+
+  const alerts = useMemo(() => {
+    const now = new Date().toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" });
+    const nextAlerts: SignalAlert[] = [];
+    const nextKeys = new Set<string>();
+
+    stocks.forEach(stock => {
+      const ticker = stock.ticker;
+      const news = newsData[ticker];
+      const priceAboveSma20 = Number.isFinite(stock.currentPrice) && Number.isFinite(stock.sma20) && stock.currentPrice > stock.sma20;
+      const rsiInBuyZone = Number.isFinite(stock.rsi) && stock.rsi >= 55 && stock.rsi <= 75;
+      const highRvol = Number.isFinite(stock.volumeRatio) && stock.volumeRatio > 2.5;
+      const sentiment = news?.sentimentScore;
+
+      let type: SignalAlert["type"] | null = null;
+      let color = "";
+
+      if (highRvol && rsiInBuyZone && priceAboveSma20 && typeof sentiment === "number" && sentiment > 0.5) {
+        type = "BUY SIGNAL";
+        color = "#2ecc71";
+      } else if (typeof sentiment === "number" && sentiment > 0.6) {
+        type = "NEWS CATALYST";
+        color = "#00d4ff";
+      } else if (highRvol && priceAboveSma20 && (typeof sentiment !== "number" || Math.abs(sentiment) <= 0.3)) {
+        type = "VOLUME ALERT";
+        color = "#f39c12";
+      }
+
+      if (!type) return;
+      const key = `${ticker}:${type}`;
+      nextKeys.add(key);
+      nextAlerts.push({ key, ticker, type, color, stock, news, time: now });
+    });
+
+    activeKeysRef.current.forEach(key => {
+      if (!nextKeys.has(key)) activeKeysRef.current.delete(key);
+    });
+    nextKeys.forEach(key => activeKeysRef.current.add(key));
+
+    return nextAlerts;
+  }, [stocks, newsData]);
+
+  useEffect(() => {
+    if (alerts.length <= 1) {
+      setActiveIndex(0);
+      return;
+    }
+    const id = window.setInterval(() => {
+      setActiveIndex(index => (index + 1) % alerts.length);
+    }, 2000);
+    return () => window.clearInterval(id);
+  }, [alerts.length]);
+
+  if (dismissed) return null;
+
+  const activeAlert = alerts[activeIndex] || alerts[0];
+  const barTop = "top-[74px]";
+
+  if (!activeAlert) {
+    return (
+      <div className={`fixed left-0 right-0 ${barTop} z-[80] border-y border-[#0d2040] bg-[#030712]/95 px-4 py-2 font-mono text-[11px] uppercase tracking-[0.2em] text-[#1e3a5f] backdrop-blur-md`}>
+        <div className="mx-auto flex max-w-[1920px] items-center justify-between gap-3">
+          <span>SCANNING {stocks.length} TRACKED STOCKS&nbsp;&nbsp;-&nbsp;&nbsp;NO ACTIVE SIGNALS&nbsp;&nbsp;-&nbsp;&nbsp;{new Date().toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" })}</span>
+          <button type="button" onClick={onDismiss} className="rounded border border-[#1e3a5f]/40 px-2 py-1 text-[10px] text-[#1e3a5f]">DISMISS</button>
+        </div>
+      </div>
+    );
+  }
+
+  const headline = activeAlert.news?.headlines?.[0] || "News feed pending";
+  const changeClass = activeAlert.stock.changePercent >= 0 ? "text-emerald-300" : "text-red-300";
+
+  return (
+    <div className={`fixed left-0 right-0 ${barTop} z-[80] border-y border-[#0d2040] bg-[#030712]/95 font-mono text-[11px] uppercase tracking-[0.12em] text-[#c8d8e8] shadow-[0_18px_70px_rgba(0,0,0,.35)] backdrop-blur-md`}>
+      <div className="flex min-h-[38px] items-center">
+        <div className="h-[38px] w-[3px] shrink-0" style={{ backgroundColor: activeAlert.color }} />
+        <button
+          type="button"
+          onClick={() => onSelectTicker(activeAlert.ticker)}
+          className="min-w-0 flex-1 overflow-hidden px-4 py-2 text-left"
+        >
+          <div className="flex min-w-max items-center gap-3 transition-transform duration-500">
+            <span style={{ color: activeAlert.color }}>▲ {activeAlert.ticker.replace(/\.(NS|BO)$/i, "")}</span>
+            <span className="text-slate-500">|</span>
+            <span>RVOL {activeAlert.stock.volumeRatio.toFixed(1)}x</span>
+            <span className="text-slate-500">|</span>
+            <span>Rs {activeAlert.stock.currentPrice.toLocaleString("en-IN", { maximumFractionDigits: 2 })}</span>
+            <span className={changeClass}>{activeAlert.stock.changePercent >= 0 ? "+" : ""}{activeAlert.stock.changePercent.toFixed(2)}%</span>
+            <span className="text-slate-500">|</span>
+            <span style={{ color: activeAlert.color }}>{activeAlert.type}</span>
+            <span className="text-slate-500">|</span>
+            <span className="max-w-[42vw] truncate normal-case text-slate-300">{headline}</span>
+            <span className="text-slate-500">|</span>
+            <span>{activeAlert.time}</span>
+          </div>
+        </button>
+        <button type="button" onClick={onDismiss} className="mr-3 shrink-0 rounded border border-white/10 px-2 py-1 text-[10px] font-black text-slate-400 hover:text-white">
+          DISMISS
+        </button>
+      </div>
+    </div>
+  );
 }
 
 export default function App() {
@@ -72,6 +259,11 @@ export default function App() {
   const [tradeMode, setTradeMode] = useState<"QTY" | "AMOUNT">("QTY");
   const [tradeQtyInput, setTradeQtyInput] = useState("1");
   const [tradeAmountInput, setTradeAmountInput] = useState("");
+  const [orderType, setOrderType] = useState<"MARKET" | "LIMIT">("MARKET");
+  const [limitTargetPrice, setLimitTargetPrice] = useState("");
+  const [pendingLimitOrders, setPendingLimitOrders] = useState<PendingLimitOrder[]>(() => {
+    return readStoredValue("stock_yaari_pending_limit_orders", []);
+  });
 
   const [selectedTicker, setSelectedTicker] = useState<string>("HINDCOPPER.NS");
   const [stocksData, setStocksData] = useState<StockData[]>([]);
@@ -79,12 +271,13 @@ export default function App() {
   
   // Storage for completed AI reports to prevent duplicate API hits
   const [analysisReports, setAnalysisReports] = useState<Record<string, AIAnalysis>>({});
+  const [newsData, setNewsData] = useState<Record<string, NewsResult>>({});
 
   const [loadingStocks, setLoadingStocks] = useState(true);
   const [loadingIndices, setLoadingIndices] = useState(true);
   const [loadingAI, setLoadingAI] = useState(false);
+  const [loadingNewsTicker, setLoadingNewsTicker] = useState<string | null>(null);
   const [errorStatus, setErrorStatus] = useState<string | null>(null);
-
   // Sync Paper Trading Core to localStorage
   useEffect(() => {
     localStorage.setItem("stock_yaari_paper_balance", paperBalance.toString());
@@ -105,6 +298,10 @@ export default function App() {
   useEffect(() => {
     localStorage.setItem("stock_yaari_paper_equity", JSON.stringify(paperEquityHistory));
   }, [paperEquityHistory]);
+
+  useEffect(() => {
+    localStorage.setItem("stock_yaari_pending_limit_orders", JSON.stringify(pendingLimitOrders));
+  }, [pendingLimitOrders]);
 
   useEffect(() => {
     localStorage.setItem("stock_yaari_last_credit_date", paperLastCreditDate);
@@ -159,58 +356,96 @@ export default function App() {
     }
   };
 
-  // Trigger Senior Quantitative Analyst generative prediction report
-  const triggerAIAnalysis = async (ticker: string) => {
-    const stock = stocksData.find(s => s.ticker === ticker);
+  const fetchAnalysis = async (stock: StockData) => {
+    const res = await fetch("/api/analyze", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        ticker: stock.ticker,
+        currentPrice: stock.currentPrice,
+        sma20: stock.sma20,
+        volume: stock.volume,
+        avgVolume20: stock.avgVolume20,
+        rsi: stock.rsi,
+        isBreakout: stock.isBreakout,
+        changePercent: stock.changePercent,
+        sector: stock.sector
+      })
+    });
+
+    if (!res.ok) throw new Error("Analysis failed");
+    return await res.json() as AIAnalysis & { apiUsed: string };
+  };
+
+  const getCachedNews = async (ticker: string) => {
+    const cached = newsData[ticker];
+    if (cached && Date.now() - cached.fetchedAt < NEWS_CACHE_TTL_MS) return cached;
+
+    const res = await fetch(`/api/live-news/${encodeURIComponent(ticker)}`);
+    if (!res.ok) throw new Error("News failed");
+    return await res.json() as NewsResult;
+  };
+
+  const persistAnalysisReport = (ticker: string, stock: StockData, report: AIAnalysis, news?: NewsResult) => {
+    const adjustedReport = news
+      ? { ...report, confidence: applySentimentAdjustment(report.confidence, news.sentimentScore) }
+      : report;
+
+    setAnalysisReports(prev => ({
+      ...prev,
+      [ticker]: adjustedReport
+    }));
+
+    if (adjustedReport.action === "BUY") {
+      setPaperSignals(prev => {
+        const today = new Date().toISOString().split('T')[0];
+        const exists = prev.some(s => s.ticker === ticker && s.date === today);
+        if (exists) return prev;
+        return [...prev, {
+          id: `sig-${Date.now()}`,
+          ticker: ticker,
+          date: today,
+          score: adjustedReport.confidence,
+          recommendation: "BUY",
+          priceAtSignal: stock.currentPrice
+        }];
+      });
+    }
+  };
+
+  // Trigger Senior Quantitative Analyst report and lazy news feed in parallel
+  const triggerAIAnalysis = async (ticker: string, stockOverride?: StockData) => {
+    const stock = stockOverride || stocksData.find(s => s.ticker === ticker);
     if (!stock) return;
 
-    try {
-      setLoadingAI(true);
-      const res = await fetch("/api/analyze", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          ticker: stock.ticker,
-          currentPrice: stock.currentPrice,
-          sma20: stock.sma20,
-          volume: stock.volume,
-          avgVolume20: stock.avgVolume20,
-          rsi: stock.rsi,
-          isBreakout: stock.isBreakout,
-          changePercent: stock.changePercent,
-          sector: stock.sector
-        })
-      });
+    setLoadingAI(true);
+    setLoadingNewsTicker(ticker);
 
-      if (!res.ok) throw new Error("Analysis failed");
-      const report: AIAnalysis & { apiUsed: string } = await res.json();
-      
-      setAnalysisReports(prev => ({
+    const [analysisResult, newsResult] = await Promise.allSettled([
+      fetchAnalysis(stock),
+      getCachedNews(ticker)
+    ]);
+
+    const resolvedNews = newsResult.status === "fulfilled" ? newsResult.value : undefined;
+    if (resolvedNews) {
+      setNewsData(prev => ({
         ...prev,
-        [ticker]: report
+        [ticker]: resolvedNews
       }));
-
-      // Automatically capture AI-generated BUY signals in history
-      if (report.action === "BUY") {
-        setPaperSignals(prev => {
-          const today = new Date().toISOString().split('T')[0];
-          const exists = prev.some(s => s.ticker === ticker && s.date === today);
-          if (exists) return prev;
-          return [...prev, {
-            id: `sig-${Date.now()}`,
-            ticker: ticker,
-            date: today,
-            score: report.confidence,
-            recommendation: "BUY",
-            priceAtSignal: stock.currentPrice
-          }];
-        });
-      }
-    } catch (err) {
-      console.error("Analysis generation failure:", err);
-    } finally {
-      setLoadingAI(false);
     }
+
+    if (analysisResult.status === "fulfilled") {
+      persistAnalysisReport(ticker, stock, analysisResult.value, resolvedNews);
+    } else {
+      console.error("Analysis generation failure:", analysisResult.reason);
+    }
+
+    if (newsResult.status === "rejected") {
+      console.warn("News feed retrieval warning:", newsResult.reason);
+    }
+
+    setLoadingAI(false);
+    setLoadingNewsTicker(prev => prev === ticker ? null : prev);
   };
 
   const [searchedTickers, setSearchedTickers] = useState<string[]>([]);
@@ -321,7 +556,7 @@ export default function App() {
     fetchStocksStats(listToFetch, true);
     
     // Auto fallback current focused ticker if it has been fully removed from both lists
-    if (watchlist.length > 0 && !watchlist.includes(selectedTicker) && !searchedTickers.includes(selectedTicker)) {
+    if (watchlist.length > 0 && !selectedTicker && !watchlist.includes(selectedTicker) && !searchedTickers.includes(selectedTicker)) {
       setSelectedTicker(watchlist[0]);
     }
   }, [watchlist, searchedTickers, paperHoldings]);
@@ -335,6 +570,7 @@ export default function App() {
 
   // Select searched/autocomplete stock helper
   const handleSelectSearchedTicker = async (ticker: string) => {
+    ticker = /\.(NS|BO)$/i.test(ticker.trim()) ? ticker.trim().toUpperCase() : `${ticker.trim().toUpperCase()}.NS`;
     setSearchError(null);
     if (!searchedTickers.includes(ticker) && !watchlist.includes(ticker)) {
       setSearchedTickers(prev => [...prev, ticker]);
@@ -346,6 +582,11 @@ export default function App() {
     if (!loaded) {
       const activeList = getQueryTickersList(watchlist, [...searchedTickers, ticker], ticker, paperHoldings);
       await fetchStocksStats(activeList, false);
+    } else {
+      const selectedStock = stocksData.find(s => s.ticker === ticker);
+      if (selectedStock) {
+        triggerAIAnalysis(ticker, selectedStock);
+      }
     }
   };
 
@@ -378,6 +619,8 @@ export default function App() {
     setTradeQtyInput("1");
     setTradeAmountInput(price.toFixed(2));
     setTradeMode("QTY");
+    setOrderType("MARKET");
+    setLimitTargetPrice(price.toFixed(2));
     setTradeModalOpen(true);
   };
 
@@ -451,6 +694,27 @@ export default function App() {
     ]);
 
     setTradeModalOpen(false);
+  };
+
+  const createPendingLimitOrder = (ticker: string, quantity: number, targetPrice: number) => {
+    const stockObj = stocksData.find(s => s.ticker === ticker);
+    const name = stockObj ? stockObj.name : ticker.split(".")[0];
+    setPendingLimitOrders(prev => [
+      ...prev,
+      {
+        id: `limit-${Date.now()}`,
+        ticker,
+        name,
+        quantity,
+        targetPrice,
+        createdAt: new Date().toISOString()
+      }
+    ]);
+    setTradeModalOpen(false);
+  };
+
+  const cancelPendingLimitOrder = (id: string) => {
+    setPendingLimitOrders(prev => prev.filter(order => order.id !== id));
   };
 
   // Sell Position execution
@@ -527,6 +791,7 @@ export default function App() {
     setPaperHoldings([]);
     setPaperTransactions([]);
     setPaperSignals([]);
+    setPendingLimitOrders([]);
     setPaperTotalCashReceived(5000);
     setPaperLastCreditDate(todayStr);
     
@@ -545,6 +810,32 @@ export default function App() {
   // Finding currently selected Stock object
   const activeStock = stocksData.find(s => s.ticker === selectedTicker) || null;
   const activeAnalysis = analysisReports[selectedTicker] || null;
+  const activeNewsData = newsData[selectedTicker] || null;
+  const activeNewsLoading = loadingNewsTicker === selectedTicker;
+
+  useEffect(() => {
+    if (!activeStock || activeAnalysis || loadingAI || activeNewsLoading) return;
+    triggerAIAnalysis(selectedTicker, activeStock);
+  }, [activeStock, activeAnalysis, selectedTicker, loadingAI, activeNewsLoading]);
+
+  useEffect(() => {
+    if (pendingLimitOrders.length === 0 || stocksData.length === 0) return;
+
+    const executableOrders = pendingLimitOrders.filter(order => {
+      const liveStock = stocksData.find(stock => stock.ticker === order.ticker);
+      return liveStock && liveStock.currentPrice <= order.targetPrice;
+    });
+
+    if (executableOrders.length === 0) return;
+
+    executableOrders.forEach(order => {
+      const liveStock = stocksData.find(stock => stock.ticker === order.ticker);
+      if (!liveStock) return;
+      executeBuyStock(order.ticker, order.quantity, liveStock.currentPrice);
+    });
+
+    setPendingLimitOrders(prev => prev.filter(order => !executableOrders.some(filled => filled.id === order.id)));
+  }, [pendingLimitOrders, stocksData]);
 
   // Compile real-time prices dictionary mapping
   const stocksLatestPrices = stocksData.reduce((acc, current) => {
@@ -579,14 +870,27 @@ export default function App() {
               alert("Please enter a valid amount or quantity.");
               return;
             }
-            const totalCost = quantity * tradeModalPrice;
+            const executionPrice = orderType === "LIMIT" ? parseFloat(limitTargetPrice) || 0 : tradeModalPrice;
+            if (orderType === "LIMIT" && executionPrice <= 0) {
+              alert("Please enter a valid target price.");
+              return;
+            }
+            const totalCost = quantity * executionPrice;
             if (totalCost > paperBalance) {
               alert(`Insufficient virtual cash. Available: Rs ${paperBalance.toFixed(2)}, Cost: Rs ${totalCost.toFixed(2)}`);
+              return;
+            }
+            if (orderType === "LIMIT") {
+              createPendingLimitOrder(tradeModalTicker, quantity, executionPrice);
               return;
             }
             executeBuyStock(tradeModalTicker, quantity, tradeModalPrice);
           }}
         >
+          <div className="grid grid-cols-2 rounded-2xl border border-white/10 bg-white/[0.04] p-1 text-xs font-bold">
+            <button type="button" onClick={() => setOrderType("MARKET")} className={`rounded-xl py-2 ${orderType === "MARKET" ? "bg-emerald-400 text-black" : "text-slate-400"}`}>Market Order</button>
+            <button type="button" onClick={() => setOrderType("LIMIT")} className={`rounded-xl py-2 ${orderType === "LIMIT" ? "bg-[#00B7FF] text-black" : "text-slate-400"}`}>Limit Order</button>
+          </div>
           <div className="grid grid-cols-2 rounded-2xl border border-white/10 bg-white/[0.04] p-1 text-xs font-bold">
             <button type="button" onClick={() => setTradeMode("QTY")} className={`rounded-xl py-2 ${tradeMode === "QTY" ? "bg-[#00B7FF] text-black" : "text-slate-400"}`}>Quantity</button>
             <button type="button" onClick={() => setTradeMode("AMOUNT")} className={`rounded-xl py-2 ${tradeMode === "AMOUNT" ? "bg-[#00B7FF] text-black" : "text-slate-400"}`}>Amount</button>
@@ -610,15 +914,29 @@ export default function App() {
               placeholder="Investment amount"
             />
           )}
+          {orderType === "LIMIT" && (
+            <input
+              type="number"
+              min="0.01"
+              step="0.01"
+              value={limitTargetPrice}
+              onChange={(event) => setLimitTargetPrice(event.target.value)}
+              className="w-full rounded-2xl border border-[#00B7FF]/20 bg-[#00B7FF]/[0.06] px-4 py-3 text-sm text-white outline-none"
+              placeholder="Target price"
+            />
+          )}
           <div className="rounded-2xl border border-white/10 bg-white/[0.04] p-4 text-sm">
             <div className="flex justify-between text-slate-400"><span>Live price</span><strong className="text-white">Rs {tradeModalPrice.toFixed(2)}</strong></div>
+            {orderType === "LIMIT" && (
+              <div className="mt-2 flex justify-between text-slate-400"><span>Limit trigger</span><strong className="text-[#00B7FF]">Rs {(parseFloat(limitTargetPrice) || 0).toFixed(2)}</strong></div>
+            )}
             <div className="mt-2 flex justify-between text-slate-400">
               <span>Available cash</span>
               <strong className="text-emerald-400">Rs {paperBalance.toLocaleString("en-IN", { maximumFractionDigits: 2 })}</strong>
             </div>
           </div>
           <button type="submit" className="flex w-full items-center justify-center gap-2 rounded-2xl bg-emerald-500 py-3 text-sm font-black text-black">
-            <Zap size={16} /> Execute Paper Order
+            <Zap size={16} /> {orderType === "LIMIT" ? "Place Limit Order" : "Execute Paper Order"}
           </button>
         </form>
       </div>
@@ -637,12 +955,17 @@ export default function App() {
           loading={loadingStocks || loadingIndices}
           paperBalance={paperBalance}
           holdings={paperHoldings}
+          pendingLimitOrders={pendingLimitOrders}
           stocksLatestPrices={stocksLatestPrices}
           onSelectTicker={handleSelectSearchedTicker}
           onAddWatchlist={handleAddTicker}
           onRemoveWatchlist={handleRemoveTicker}
           onOpenPaperBuy={handleOpenPaperBuy}
+          onSellPosition={executeSellStock}
+          onCancelLimitOrder={cancelPendingLimitOrder}
           onRefresh={handleMasterRefresh}
+          newsData={activeNewsData}
+          newsLoading={activeNewsLoading}
         />
         {compactTradeModal}
       </>
@@ -650,7 +973,7 @@ export default function App() {
   }
 
   return (
-    <div className="min-h-screen bg-[#080B12] text-[#E0E0E0] flex flex-col font-sans antialiased" id="main-application-frame">
+    <div className="min-h-screen max-w-full bg-[#080B12] text-[#E0E0E0] flex flex-col font-sans antialiased" id="main-application-frame">
       
       {/* 1. Global Index Header Ribbon */}
       <MarketIndicesHeader
@@ -660,7 +983,7 @@ export default function App() {
       />
 
       {/* 2. Primary Workspace Body */}
-      <main className="flex-grow max-w-7xl w-full mx-auto p-3 sm:p-4 space-y-4" id="workspace-container">
+      <main className="min-w-0 flex-grow max-w-7xl w-full mx-auto p-3 sm:p-4 space-y-4" id="workspace-container">
         
         {/* Unified Search Bar Panel */}
         <StockSearchBar 
@@ -769,6 +1092,7 @@ export default function App() {
                 onRunAnalysis={triggerAIAnalysis}
                 onOpenPaperBuy={handleOpenPaperBuy}
               />
+              <LiveNewsPanel news={activeNewsData} loading={activeNewsLoading} analysis={activeAnalysis} />
 
               {/* Strategic Trading Tip Badge footer */}
               {activeStock && (
