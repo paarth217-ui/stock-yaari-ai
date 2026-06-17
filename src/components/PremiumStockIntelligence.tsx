@@ -260,6 +260,7 @@ interface ScannerResponse {
     sectorStrengthScore: number;
     tickerCount: number;
     tickers: string[];
+    avgSectorRS?: number;
   }>;
   marketRegime: {
     status: "Risk-On" | "Risk-Off";
@@ -1752,25 +1753,22 @@ export default function PremiumStockIntelligence({
     .filter(stock => Math.abs(stock.changePercent) > 6 || (stock.atrPercent || 0) > 4)
     .slice(0, 5);
   const sectorLeaders = useMemo(() => {
-    const sectors = new Map<string, { sector: string; totalChange: number; totalScore: number; count: number; leaders: StockData[] }>();
-    stocks.forEach(stock => {
-      const sector = stock.sector || "General";
-      const current = sectors.get(sector) || { sector, totalChange: 0, totalScore: 0, count: 0, leaders: [] };
-      current.totalChange += stock.changePercent;
-      current.totalScore += getAiScore(stock);
-      current.count += 1;
-      current.leaders.push(stock);
-      sectors.set(sector, current);
+    return (scannerData?.sectors ?? []).map(sector => {
+      const leaders = sector.tickers
+        .map(ticker => scannerResults.find(stock => tickersMatch(stock.ticker, ticker)))
+        .filter((stock): stock is ScannedStock => Boolean(stock))
+        .sort((a, b) => (b.changePercent - a.changePercent) || ((b.momentumScore ?? 0) - (a.momentumScore ?? 0)))
+        .slice(0, 3);
+
+      return {
+        sector: sector.sector,
+        avgChange: sector.avgPriceChangePct,
+        avgScore: sector.sectorStrengthScore,
+        count: sector.tickerCount,
+        leaders
+      };
     });
-    return Array.from(sectors.values())
-      .map(item => ({
-        ...item,
-        avgChange: item.count ? item.totalChange / item.count : 0,
-        avgScore: item.count ? Math.round(item.totalScore / item.count) : 0,
-        leaders: item.leaders.sort((a, b) => getAiScore(b) - getAiScore(a)).slice(0, 3)
-      }))
-      .sort((a, b) => b.avgChange - a.avgChange);
-  }, [stocks]);
+  }, [scannerData?.sectors, scannerResults]);
 
   const activeStock = stocks.find(stock => stock.ticker === selectedTicker) || null;
   const activeScannerStock = scannerResults.find(stock => tickersMatch(stock.ticker, selectedTicker)) || null;
@@ -2698,7 +2696,7 @@ export default function PremiumStockIntelligence({
                         <button key={stock.ticker} onClick={() => openStockDetail(stock.ticker)} className="grid w-full grid-cols-[1fr_auto] rounded-2xl bg-white/[0.04] p-3 text-left transition hover:bg-white/[0.07]">
                           <span>
                             <strong className="block text-sm text-white">{stock.ticker.replace(".NS", "")}</strong>
-                            <span className="text-xs text-slate-500">AI {getAiScore(stock)}/100</span>
+                            <span className="text-xs text-slate-500">AI {Math.round(stock.momentumScore ?? stock.finalScore ?? stock.greenSignalScore ?? 0)}/100</span>
                           </span>
                           <span className={stock.changePercent >= 0 ? "text-emerald-400" : "text-red-400"}>
                             {stock.changePercent >= 0 ? "+" : ""}{stock.changePercent.toFixed(2)}%
