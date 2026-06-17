@@ -27,6 +27,7 @@ const CATALYST_CACHE_TTL_MS = 45 * 60 * 1000;
 const CATALYST_SCAN_TTL_MS = 60 * 60 * 1000;
 const MAX_CATALYST_QUEUE_PER_SCAN = 25;
 const NSE_EQUITY_LIST_URL = "https://archives.nseindia.com/content/equities/EQUITY_L.csv";
+const NSE_ALL_INDICES_URL = "https://www.nseindia.com/api/allIndices";
 const MIN_DISCOVERY_ADTV_CR = 0;
 const MIN_DISCOVERY_AVG_VOLUME = 0;
 const MIN_DISCOVERY_PRICE = 10;
@@ -468,6 +469,38 @@ async function getNseSession(forceRefresh = false): Promise<{ cookie: string }> 
   } finally {
     nseSessionPromise = null;
   }
+}
+
+async function fetchNseIndexSnapshot(indexName: string) {
+  const session = await getNseSession();
+  const response = await fetch(NSE_ALL_INDICES_URL, {
+    headers: {
+      ...NSE_HEADERS,
+      cookie: session.cookie,
+      referer: "https://www.nseindia.com/market-data/live-market-indices"
+    }
+  });
+  if (!response.ok) {
+    throw new Error(`NSE allIndices responded with status ${response.status}`);
+  }
+  const payload = await response.json();
+  const rows = Array.isArray(payload?.data) ? payload.data : [];
+  const row = rows.find((item: any) => String(item?.index || "").toUpperCase() === indexName.toUpperCase());
+  if (!row) {
+    throw new Error(`NSE index ${indexName} unavailable`);
+  }
+  const price = Number(String(row.last || "").replace(/,/g, ""));
+  const change = Number(String(row.variation || "").replace(/,/g, ""));
+  const changePercent = Number(String(row.percentChange || "").replace(/,/g, ""));
+  if (![price, change, changePercent].every(Number.isFinite)) {
+    throw new Error(`NSE index ${indexName} returned incomplete data`);
+  }
+  return {
+    ticker: indexName,
+    price: parseFloat(price.toFixed(2)),
+    change: parseFloat(change.toFixed(2)),
+    changePercent: parseFloat(changePercent.toFixed(2))
+  };
 }
 
 function parseMarketCapCr(raw: any): number | undefined {
@@ -2051,29 +2084,38 @@ async function fetchLiveChart(ticker: string, options: ChartFetchOptions = {}): 
 // Returns live market status for primary Indian benchmarks and volatility.
 app.get("/api/market-status", async (req, res) => {
   try {
-    const tickers = ["^NSEI", "^BSESN", "^NSEBANK", "^INDIAVIX", "HG=F"];
-    const results = await mapWithConcurrency(
-      tickers,
-      EXPENSIVE_API_CONCURRENCY,
-      async (ticker) => {
-        try {
-          const history = await fetchLiveChart(ticker);
-          const current = history[history.length - 1];
-          const prev = history[history.length - 2] || current;
-          const change = current.close - prev.close;
-          const changePercent = (change / prev.close) * 100;
-          return {
-            ticker,
-            price: parseFloat(current.close.toFixed(2)),
-            change: parseFloat(change.toFixed(2)),
-            changePercent: parseFloat(changePercent.toFixed(2)),
-          };
-        } catch (e) {
-          console.warn(`Discarding market index ${ticker}: live quote unavailable.`, (e as Error).message);
-          return null;
-        }
+    const fetchYahooIndex = async (ticker: string) => {
+      const history = await fetchLiveChart(ticker);
+      const current = history[history.length - 1];
+      const prev = history[history.length - 2] || current;
+      const change = current.close - prev.close;
+      const changePercent = (change / prev.close) * 100;
+      return {
+        ticker,
+        price: parseFloat(current.close.toFixed(2)),
+        change: parseFloat(change.toFixed(2)),
+        changePercent: parseFloat(changePercent.toFixed(2)),
+      };
+    };
+    const fetchNseIndexWithYahooFallback = async (indexName: string, yahooTicker: string) => {
+      try {
+        return await fetchNseIndexSnapshot(indexName);
+      } catch (nseError) {
+        console.warn(`NSE index ${indexName} unavailable; falling back to Yahoo ${yahooTicker}.`, (nseError as Error).message);
+        return fetchYahooIndex(yahooTicker);
       }
-    );
+    };
+
+    const results = await Promise.all([
+      fetchNseIndexWithYahooFallback("NIFTY 50", "^NSEI"),
+      fetchYahooIndex("^BSESN"),
+      fetchNseIndexWithYahooFallback("NIFTY BANK", "^NSEBANK"),
+      fetchNseIndexWithYahooFallback("INDIA VIX", "^INDIAVIX"),
+      fetchYahooIndex("HG=F")
+    ].map(promise => promise.catch(error => {
+      console.warn("Discarding market index: live quote unavailable.", (error as Error).message);
+      return null;
+    })));
 
     if (results.some(result => result === null)) {
       throw new Error("One or more live market indices were unavailable");
