@@ -2467,10 +2467,10 @@ function buildLiveScannerTables(stocks: any[]) {
     .sort((a, b) => (b.expectedSwingGain || 0) - (a.expectedSwingGain || 0));
   const lowVolatility = stocks
     .filter(stock =>
-      (stock.atrPercent || Number.POSITIVE_INFINITY) <= 2.0 &&
+      (stock.atrPercent || Number.POSITIVE_INFINITY) <= 3.5 &&
       (stock.changePercent || 0) >= 0.2 &&
-      (stock.changePercent || 0) <= 2.5 &&
-      (stock.deliveryPercentage || 0) >= 55 &&
+      (stock.changePercent || 0) <= 4.0 &&
+      (stock.deliveryPercentage || 0) >= 35 &&
       (stock.volumeRatio || 0) >= 1.0
     )
     .sort((a, b) => (b.deliveryPercentage || 0) - (a.deliveryPercentage || 0));
