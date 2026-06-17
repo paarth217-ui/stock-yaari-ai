@@ -1704,6 +1704,7 @@ export default function PremiumStockIntelligence({
   const [chatOpen, setChatOpen] = useState(false);
   const [activeSection, setActiveSection] = useState<DashboardSection>("dashboard");
   const [detailReturnSection, setDetailReturnSection] = useState<DashboardSection>("dashboard");
+  const [detailLoadError, setDetailLoadError] = useState<string | null>(null);
   const [chatInput, setChatInput] = useState("");
   const [watchTicker, setWatchTicker] = useState("");
   const [chatMessages, setChatMessages] = useState([
@@ -1769,6 +1770,20 @@ export default function PremiumStockIntelligence({
       if (timeoutId) window.clearTimeout(timeoutId);
     };
   }, []);
+
+  useEffect(() => {
+    if (activeSection !== "stockDetail" || stocks.some(stock => tickersMatch(stock.ticker, selectedTicker))) {
+      setDetailLoadError(null);
+      return;
+    }
+
+    setDetailLoadError(null);
+    const timeoutId = window.setTimeout(() => {
+      setDetailLoadError("Could not load stock data. Please retry.");
+    }, 10000);
+
+    return () => window.clearTimeout(timeoutId);
+  }, [activeSection, selectedTicker, stocks]);
 
   const allRankedStocks = useMemo(() => {
     return [...stocks]
@@ -3184,18 +3199,36 @@ export default function PremiumStockIntelligence({
               <div className="flex flex-col gap-4 md:flex-row md:items-center md:justify-between">
                 <div>
                   <p className="text-xs font-black uppercase tracking-widest text-[#00B7FF]">Stock Detail Dashboard</p>
-                  <h2 className="mt-2 text-2xl font-black">Syncing live detail for {stripExchangeSuffix(selectedTicker)}</h2>
-                  <p className="mt-2 text-sm text-slate-400">The parent layout stays mounted while real OHLCV loads. No simulated chart or fake indicators are displayed.</p>
+                  <h2 className="mt-2 text-2xl font-black">{detailLoadError || `Syncing live detail for ${stripExchangeSuffix(selectedTicker)}`}</h2>
+                  <p className="mt-2 text-sm text-slate-400">
+                    {detailLoadError
+                      ? "This ticker may be slow or unavailable from the live data provider. The layout stays mounted and no fake candles are shown."
+                      : "The parent layout stays mounted while real OHLCV loads. No simulated chart or fake indicators are displayed."}
+                  </p>
                 </div>
-                <div className="h-10 w-10 animate-spin rounded-full border-2 border-[#00B7FF] border-t-transparent" />
+                {!detailLoadError && <div className="h-10 w-10 animate-spin rounded-full border-2 border-[#00B7FF] border-t-transparent" />}
               </div>
-              <button
-                type="button"
-                onClick={() => setActiveSection(detailReturnSection === "stockDetail" ? "dashboard" : detailReturnSection)}
-                className="mt-6 rounded-2xl border border-white/10 bg-white/[0.04] px-4 py-2 text-sm font-black text-[#00B7FF] hover:bg-white/[0.08]"
-              >
-                Back to Dashboard
-              </button>
+              <div className="mt-6 flex flex-wrap gap-3">
+                {detailLoadError && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDetailLoadError(null);
+                      onRefresh();
+                    }}
+                    className="rounded-2xl bg-[#00B7FF] px-4 py-2 text-sm font-black text-black hover:bg-cyan-300"
+                  >
+                    Retry Live Sync
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setActiveSection(detailReturnSection === "stockDetail" ? "dashboard" : detailReturnSection)}
+                  className="rounded-2xl border border-white/10 bg-white/[0.04] px-4 py-2 text-sm font-black text-[#00B7FF] hover:bg-white/[0.08]"
+                >
+                  Back to Dashboard
+                </button>
+              </div>
             </section>
           )}
 

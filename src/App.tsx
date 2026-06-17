@@ -347,7 +347,12 @@ export default function App() {
       const res = await fetch(`/api/stocks?tickers=${encodeURIComponent(query)}`);
       if (!res.ok) throw new Error("Stats endpoint failed");
       const data: StockData[] = await res.json();
-      setStocksData(data);
+      setStocksData(prev => {
+        const incoming = new Map(data.map(stock => [stock.ticker, stock]));
+        const requested = new Set(activeList);
+        const retained = prev.filter(stock => requested.has(stock.ticker) && !incoming.has(stock.ticker));
+        return [...data, ...retained];
+      });
     } catch (err) {
       console.error("Error retrieving stock details:", err);
       setErrorStatus("Failed to synchronize live stock feeds. No simulated fallback data will be used.");
