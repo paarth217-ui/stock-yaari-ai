@@ -184,6 +184,7 @@ const buildSectorTreemap = (sectors: SectorLeaderView[], metric: string): Treema
         break;
       }
     }
+    splitIndex = Math.min(Math.max(splitIndex, 1), items.length - 1);
 
     const first = items.slice(0, splitIndex);
     const second = items.slice(splitIndex);
