@@ -3099,8 +3099,23 @@ export default function PremiumStockIntelligence({
                     ))}
                   </div>
 
-                  <div className="mt-4">
-                    <InstitutionalDossier stock={dashboardFocusStock} pick={dashboardFocusPick} marketSummary={marketSummary} />
+                  <div className="mt-4 rounded-3xl border border-[#00B7FF]/20 bg-[#0A1728]/80 p-4">
+                    {(() => {
+                      const dossier = getInstitutionalDossier(dashboardFocusStock, dashboardFocusPick, marketSummary);
+                      const conviction = dossier.metrics.find(metric => metric.label === "Composite Conviction")?.value || `${dashboardFocusConfidence}/100`;
+                      return (
+                        <>
+                          <div className="flex flex-wrap items-center gap-2 text-sm font-black text-white">
+                            <span>Conviction: <span className="font-mono text-[#00B7FF]">{conviction}</span></span>
+                            <span className="text-slate-500">|</span>
+                            <span>Verdict: <span className="text-emerald-400">{getSignal(dashboardFocusScore)}</span></span>
+                          </div>
+                          <p className="mt-2 text-sm leading-6 text-slate-300">
+                            "Institutional momentum candidate. Live trend and liquidity support continued monitoring."
+                          </p>
+                        </>
+                      );
+                    })()}
                   </div>
                 </div>
               </div>
