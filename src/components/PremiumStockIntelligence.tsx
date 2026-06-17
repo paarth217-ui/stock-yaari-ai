@@ -1622,6 +1622,7 @@ export default function PremiumStockIntelligence({
   const [watchlistSortAsc, setWatchlistSortAsc] = useState(true);
   const [openCatalystSymbol, setOpenCatalystSymbol] = useState<string | null>(null);
   const [openDiagnoseSymbol, setOpenDiagnoseSymbol] = useState<string | null>(null);
+  const [selectedTopPickSymbol, setSelectedTopPickSymbol] = useState<string | null>(null);
   const [catalystCache, setCatalystCache] = useState<Record<string, string>>({});
   const [loadingCatalyst, setLoadingCatalyst] = useState<string | null>(null);
 
@@ -1734,6 +1735,9 @@ export default function PremiumStockIntelligence({
     if (activeTopPicksTab === "breakouts") return sorted.slice(0, 3);
     return sorted.slice(0, 10);
   })();
+  const selectedTopPickRow = selectedTopPickSymbol
+    ? compactTabRows.find(row => row.symbol === selectedTopPickSymbol) || null
+    : null;
   const topPicksTabs: Array<{ id: TopPicksTab; label: string; count: number }> = [
     { id: "intraday", label: "📈 Top 10 Intraday Momentum", count: 10 },
     { id: "weekly", label: "📊 Top 10 Weekly Swing Momentum", count: 10 },
@@ -2312,6 +2316,7 @@ export default function PremiumStockIntelligence({
                       setActiveTopPicksTab(tab.id);
                       setOpenCatalystSymbol(null);
                       setOpenDiagnoseSymbol(null);
+                      setSelectedTopPickSymbol(null);
                     }}
                     className={`flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition-all ${
                       activeTopPicksTab === tab.id
@@ -2340,7 +2345,8 @@ export default function PremiumStockIntelligence({
                 </div>
               </div>
 
-              <div className="overflow-hidden rounded-lg border border-gray-800 bg-[#0d1117]">
+              <div className={selectedTopPickRow ? "grid grid-cols-1 gap-4 xl:grid-cols-[minmax(0,3fr)_minmax(320px,2fr)]" : ""}>
+                <div className="overflow-hidden rounded-lg border border-gray-800 bg-[#0d1117]">
                 <div className="max-h-[calc(100vh-200px)] overflow-auto">
                   <table className="w-full min-w-[1320px] text-xs">
                     <thead>
@@ -2384,10 +2390,13 @@ export default function PremiumStockIntelligence({
 
                           return (
                             <React.Fragment key={row.symbol}>
-                              <tr className="border-b border-gray-800/50 text-slate-200 transition-colors hover:bg-white/[0.05]">
+                              <tr
+                                onClick={() => setSelectedTopPickSymbol(row.symbol)}
+                                className={`cursor-pointer border-b border-gray-800/50 text-slate-200 transition-colors hover:bg-white/[0.05] ${selectedTopPickSymbol === row.symbol ? "bg-cyan-400/[0.06]" : ""}`}
+                              >
                                 <td className="px-3 py-2 font-mono text-gray-500">{medal(rank)}</td>
                                 <td className="px-3 py-2">
-                                  <button onClick={() => openStockDetail(`${row.symbol}.NS`)} className="block text-left">
+                                  <button onClick={(event) => { event.stopPropagation(); setSelectedTopPickSymbol(row.symbol); }} className="block text-left">
                                     <div className="font-bold text-white">{row.symbol}</div>
                                     <div className="text-gray-500">{row.sector}</div>
                                     <span className="mt-1 inline-block rounded-xl bg-[#00B7FF]/10 px-2 py-0.5 text-[10px] font-black text-[#00B7FF]">SUG BUY: {formatPrice(row.sugBuy ?? entry)}</span>
@@ -2445,10 +2454,10 @@ export default function PremiumStockIntelligence({
                                 <td className={`px-3 py-2 text-right font-black ${rrClass}`}>{rr.toFixed(1)}:1</td>
                                 <td className="px-3 py-2 text-center">
                                   <div className="flex flex-wrap items-center justify-center gap-1">
-                                    <button onClick={() => openStockDetail(`${row.symbol}.NS`)} className="rounded-xl border border-white/10 px-2 py-1 text-[10px] font-black text-slate-300">VIEW</button>
-                                    <button onClick={() => onAddWatchlist(`${row.symbol}.NS`)} className="rounded-xl border border-white/10 px-2 py-1 text-[10px] font-black text-[#00B7FF]">+</button>
-                                    <button onClick={() => void toggleCatalyst(row)} className="rounded-xl border border-white/10 px-2 py-1 text-[10px] font-black text-amber-200">NEWS</button>
-                                    <button onClick={() => toggleDiagnose(row)} className="rounded-xl bg-[#00B7FF] px-2 py-1 text-[10px] font-black text-black">DIAGNOSE</button>
+                                    <button onClick={(event) => { event.stopPropagation(); openStockDetail(`${row.symbol}.NS`); }} className="rounded-xl border border-white/10 px-2 py-1 text-[10px] font-black text-slate-300">VIEW</button>
+                                    <button onClick={(event) => { event.stopPropagation(); onAddWatchlist(`${row.symbol}.NS`); }} className="rounded-xl border border-white/10 px-2 py-1 text-[10px] font-black text-[#00B7FF]">+</button>
+                                    <button onClick={(event) => { event.stopPropagation(); void toggleCatalyst(row); }} className="rounded-xl border border-white/10 px-2 py-1 text-[10px] font-black text-amber-200">NEWS</button>
+                                    <button onClick={(event) => { event.stopPropagation(); toggleDiagnose(row); }} className="rounded-xl bg-[#00B7FF] px-2 py-1 text-[10px] font-black text-black">DIAGNOSE</button>
                                   </div>
                                 </td>
                               </tr>
@@ -2469,6 +2478,83 @@ export default function PremiumStockIntelligence({
                     </tbody>
                   </table>
                 </div>
+              </div>
+              {selectedTopPickRow && (
+                <aside className="min-w-0 rounded-lg border border-cyan-400/20 bg-[#07111f] p-4 shadow-[0_24px_90px_rgba(0,0,0,.24)]">
+                  <div className="flex items-start justify-between gap-3 border-b border-white/10 pb-3">
+                    <div className="min-w-0">
+                      <p className="text-[10px] font-black uppercase tracking-[0.24em] text-cyan-400">Mini Stock Detail</p>
+                      <h3 className="mt-1 truncate text-2xl font-black text-white">{selectedTopPickRow.symbol}</h3>
+                      <p className="truncate text-xs text-slate-400">{selectedTopPickRow.company}</p>
+                      <p className="mt-1 text-xs text-slate-500">{selectedTopPickRow.sector}</p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedTopPickSymbol(null)}
+                      className="rounded-xl border border-white/10 px-2 py-1 text-[10px] font-black text-slate-400 hover:text-white"
+                    >
+                      CLOSE
+                    </button>
+                  </div>
+
+                  <div className="mt-4 grid grid-cols-2 gap-3">
+                    <div className="rounded-2xl border border-white/10 bg-white/[0.04] p-3">
+                      <p className="text-[10px] uppercase tracking-widest text-slate-500">Price</p>
+                      <strong className="mt-1 block font-mono text-lg text-white">{formatPrice(selectedTopPickRow.price)}</strong>
+                      <span className={`text-xs font-black ${selectedTopPickRow.dayChg >= 0 ? "text-emerald-300" : "text-red-300"}`}>
+                        {selectedTopPickRow.dayChg >= 0 ? "+" : ""}{selectedTopPickRow.dayChg.toFixed(2)}%
+                      </span>
+                    </div>
+                    <div className="rounded-2xl border border-white/10 bg-white/[0.04] p-3">
+                      <p className="text-[10px] uppercase tracking-widest text-slate-500">Score</p>
+                      <strong className="mt-1 block font-mono text-lg text-[#00B7FF]">{Math.round(scoreForTopPickTab(selectedTopPickRow, activeTopPicksTab) ?? 0)}/100</strong>
+                      <span className="text-xs text-slate-400">{activeTopPicksTab.toUpperCase()}</span>
+                    </div>
+                  </div>
+
+                  <div className="mt-4 rounded-2xl border border-white/10 bg-white/[0.04] p-3">
+                    <div className="flex items-center justify-between gap-3">
+                      <span className="text-[10px] font-black uppercase tracking-widest text-slate-500">{selectedTopPickRow.signalBarLabel ?? "SIGNAL"}</span>
+                      <strong className="font-mono text-sm text-white">{Math.round(selectedTopPickRow.signalBar ?? 0)}%</strong>
+                    </div>
+                    <div className="mt-2 h-2 rounded-full bg-gray-800">
+                      <div
+                        className={`h-2 rounded-full ${
+                          (selectedTopPickRow.signalBar ?? 0) >= 70 ? "bg-green-400" :
+                          (selectedTopPickRow.signalBar ?? 0) >= 40 ? "bg-cyan-400" :
+                          "bg-gray-600"
+                        }`}
+                        style={{ width: `${Math.min(selectedTopPickRow.signalBar ?? 0, 100)}%` }}
+                      />
+                    </div>
+                  </div>
+
+                  <div className="mt-4 grid grid-cols-2 gap-2 text-xs">
+                    <div className="rounded-xl bg-white/[0.04] p-3"><span className="block text-slate-500">RVOL</span><strong className="text-white">{selectedTopPickRow.rvol.toFixed(2)}x</strong></div>
+                    <div className="rounded-xl bg-white/[0.04] p-3"><span className="block text-slate-500">Delivery</span><strong className="text-white">{(selectedTopPickRow.delivery ?? 0).toFixed(1)}%</strong></div>
+                    <div className="rounded-xl bg-white/[0.04] p-3"><span className="block text-slate-500">CLV</span><strong className="text-white">{(selectedTopPickRow.clv ?? 0).toFixed(2)}</strong></div>
+                    <div className="rounded-xl bg-white/[0.04] p-3"><span className="block text-slate-500">R:R</span><strong className="text-white">{(selectedTopPickRow.rr ?? 0).toFixed(1)}:1</strong></div>
+                    <div className="rounded-xl bg-white/[0.04] p-3"><span className="block text-slate-500">Entry</span><strong className="text-[#00B7FF]">{formatPrice(selectedTopPickRow.entry ?? selectedTopPickRow.price)}</strong></div>
+                    <div className="rounded-xl bg-white/[0.04] p-3"><span className="block text-slate-500">Target</span><strong className="text-emerald-300">{formatPrice(selectedTopPickRow.target ?? selectedTopPickRow.price)}</strong></div>
+                  </div>
+
+                  <div className="mt-4 rounded-2xl border border-white/10 bg-white/[0.035] p-3">
+                    <div className="flex flex-wrap gap-2">
+                      <span className="rounded-xl bg-white/[0.07] px-2 py-1 text-[10px] font-black text-slate-200">{selectedTopPickRow.qualificationTier || "Tier B"}</span>
+                      <span className={`rounded-xl px-2 py-1 text-[10px] font-black ${getEntryQualityClasses(selectedTopPickRow.entryQuality)}`}>Entry {selectedTopPickRow.entryQuality || "B"}</span>
+                      <span className={`rounded-xl px-2 py-1 text-[10px] font-black ${selectedTopPickRow.riskLevel === "HIGH" ? "bg-red-400 text-black" : selectedTopPickRow.riskLevel === "LOW" ? "bg-emerald-400 text-black" : "bg-amber-300 text-black"}`}>{selectedTopPickRow.riskLevel} RISK</span>
+                    </div>
+                    <p className="mt-3 text-xs leading-relaxed text-slate-400">
+                      {selectedTopPickRow.canslimTag || selectedTopPickRow.breakoutStage} setup with {selectedTopPickRow.rvol.toFixed(2)}x RVOL and {selectedTopPickRow.swingPct >= 0 ? "+" : ""}{selectedTopPickRow.swingPct.toFixed(1)}% swing potential.
+                    </p>
+                  </div>
+
+                  <div className="mt-4 grid grid-cols-2 gap-2">
+                    <button onClick={() => openStockDetail(`${selectedTopPickRow.symbol}.NS`)} className="rounded-2xl bg-[#00B7FF] px-3 py-2 text-xs font-black text-black">View Full Detail</button>
+                    <button onClick={() => onAddWatchlist(`${selectedTopPickRow.symbol}.NS`)} className="rounded-2xl border border-white/10 px-3 py-2 text-xs font-black text-slate-200">Add Watchlist</button>
+                  </div>
+                </aside>
+              )}
               </div>
             </section>
           ) : activeSection === "watchlist" ? (
