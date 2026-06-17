@@ -95,6 +95,8 @@ type CompactPickRow = {
   atr?: number;
   atrPct?: number;
   deliveryShare?: number;
+  signalBar?: number;
+  signalBarLabel?: string;
   canslimTag?: string;
   breakoutStage: "PRE-BREAKOUT" | "BREAKOUT" | "POST-BREAKOUT";
   volumeConfirmed: boolean;
@@ -162,6 +164,8 @@ interface ScannedStock {
   priceAboveEma20Pct?: number;
   distanceFrom52WeekHighPct?: number;
   momentumTrend?: { score1h: number; score4h: number; score1d: number; label: "Rising" | "Weakening" | "Stable" };
+  signalBar?: number;
+  signalBarLabel?: string;
 }
 
 type TableCandidate = Partial<ScannedStock> & {
@@ -1050,6 +1054,8 @@ function normalizeScannerToPick(stock: ScannedStock): CompactPickRow {
     atr: stock.atr,
     atrPct: stock.atrPercent,
     deliveryShare: stock.deliveryPercentage,
+    signalBar: stock.signalBar,
+    signalBarLabel: stock.signalBarLabel,
     canslimTag: stock.breakoutType && stock.breakoutType !== "None" ? stock.breakoutType : stock.accumRating,
     breakoutStage: stock.isBreakout ? "BREAKOUT" : stock.near52WeekHigh ? "PRE-BREAKOUT" : "POST-BREAKOUT",
     volumeConfirmed: stock.volumeRatio >= 1.5,
@@ -2372,7 +2378,6 @@ export default function PremiumStockIntelligence({
                           const intradayPct = row.intradayPct ?? row.dayChg;
                           const swingPct = row.swingPct ?? 0;
                           const isInZone = row.price >= entry;
-                          const signal = signalStrength(score);
                           const rrClass = rr >= 3 ? "text-emerald-400" : rr >= 2 ? "text-amber-300" : "text-red-300";
                           const intradayDim = activeTopPicksTab === "weekly" ? "opacity-40" : "";
                           const swingDim = activeTopPicksTab === "intraday" ? "opacity-40" : "";
@@ -2400,12 +2405,21 @@ export default function PremiumStockIntelligence({
                                   </span>
                                 </td>
                                 <td className="px-3 py-2">
-                                  <div className="h-1.5 w-full rounded-full bg-gray-800">
-                                    <div className="h-1.5 rounded-full bg-cyan-400" style={{ width: `${Math.min(score, 100)}%` }} />
+                                  <div className="mb-1 text-xs text-gray-500">
+                                    {row.signalBarLabel ?? "SIGNAL"}
                                   </div>
-                                  <div className="mt-1 flex items-center justify-between gap-2 text-[10px]">
-                                    <span className="text-slate-500">{labelForTopPickTab(activeTopPicksTab)}</span>
-                                    <span className="font-black text-[#00B7FF]">{signal}</span>
+                                  <div className="h-1.5 w-full rounded-full bg-gray-800">
+                                    <div
+                                      className={`h-1.5 rounded-full transition-all ${
+                                        (row.signalBar ?? 0) >= 70 ? "bg-green-400" :
+                                        (row.signalBar ?? 0) >= 40 ? "bg-cyan-400" :
+                                        "bg-gray-600"
+                                      }`}
+                                      style={{ width: `${Math.min(row.signalBar ?? 0, 100)}%` }}
+                                    />
+                                  </div>
+                                  <div className="mt-1 font-mono text-xs text-gray-400">
+                                    {Math.round(row.signalBar ?? 0)}%
                                   </div>
                                 </td>
                                 <td className="px-3 py-2 text-right text-gray-300">
