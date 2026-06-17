@@ -2436,13 +2436,20 @@ function isWithinThirtyMinutesOfMarketClose() {
 
 function buildLiveScannerTables(stocks: any[]) {
   const usedSymbols = new Set<string>();
-  const pickExclusive = (candidates: any[], limit: number, label: string) => {
+  const pct = (value: number) => parseFloat(Math.max(0, Math.min(100, value)).toFixed(1));
+  const breakoutPosition = (stock: any) => {
+    const high20 = stock.high20Day || stock.prev20DH || 0;
+    const low20 = stock.low20Day || 0;
+    const range = high20 - low20;
+    return range > 0 ? pct(((stock.currentPrice - low20) / range) * 100) : 0;
+  };
+  const pickExclusive = (candidates: any[], limit: number, label: string, signal: (stock: any) => { signalBar: number; signalBarLabel: string }) => {
     const picked: any[] = [];
     for (const stock of candidates) {
       const symbol = stock.ticker;
       if (!symbol || usedSymbols.has(symbol)) continue;
       usedSymbols.add(symbol);
-      picked.push({ ...stock, scannerLabel: label });
+      picked.push({ ...stock, scannerLabel: label, ...signal(stock) });
       if (picked.length >= limit) break;
     }
     return picked;
@@ -2483,10 +2490,22 @@ function buildLiveScannerTables(stocks: any[]) {
     .sort((a, b) => (b.finalScore || 0) - (a.finalScore || 0));
 
   return {
-    intradayMomentum: pickExclusive(intraday, 10, "INTRADAY"),
-    weeklySwing: pickExclusive(weekly, 10, "SWING"),
-    lowVolatilityMomentum: pickExclusive(lowVolatility, 5, "LOW-VOL"),
-    emergingBreakouts: pickExclusive(emerging, 3, "BREAKOUT"),
+    intradayMomentum: pickExclusive(intraday, 10, "INTRADAY", stock => ({
+      signalBar: pct(((stock.volumeRatio || 0) / 5) * 100),
+      signalBarLabel: "RVOL STRENGTH"
+    })),
+    weeklySwing: pickExclusive(weekly, 10, "SWING", stock => ({
+      signalBar: pct((stock.expectedSwingGain || 0) * 3),
+      signalBarLabel: "SWING POTENTIAL"
+    })),
+    lowVolatilityMomentum: pickExclusive(lowVolatility, 5, "LOW-VOL", stock => ({
+      signalBar: pct(stock.deliveryPercentage || 0),
+      signalBarLabel: "DELIVERY %"
+    })),
+    emergingBreakouts: pickExclusive(emerging, 3, "BREAKOUT", stock => ({
+      signalBar: breakoutPosition(stock),
+      signalBarLabel: "BREAKOUT POSITION"
+    })),
     institutionalAccumulation: stocks
       .filter(stock => stock.institutionalAccumulationActive || stock.accumRating === "Strong Accumulation")
       .sort((a, b) => (b.institutionalParticipation || 0) - (a.institutionalParticipation || 0))
@@ -3198,7 +3217,9 @@ app.get("/api/momentum-stocks", async (req, res) => {
 
           // Priority 5: Close above breakout levels AND volume ratio > 1.5 confirming breakout quality
           const previousBars = history.slice(0, -1);
-          const max20D = previousBars.length > 20 ? Math.max(...previousBars.slice(-20).map(candle => candle.high)) : Math.max(...previousBars.map(candle => candle.high));
+          const previous20Bars = previousBars.length > 20 ? previousBars.slice(-20) : previousBars;
+          const max20D = Math.max(...previous20Bars.map(candle => candle.high));
+          const min20D = Math.min(...previous20Bars.map(candle => candle.low));
           const max50D = previousBars.length > 50 ? Math.max(...previousBars.slice(-50).map(candle => candle.high)) : Math.max(...previousBars.map(candle => candle.high));
           const max52W = previousBars.length > 252 ? Math.max(...previousBars.slice(-252).map(candle => candle.high)) : Math.max(...previousBars.map(candle => candle.high));
 
@@ -3517,6 +3538,7 @@ app.get("/api/momentum-stocks", async (req, res) => {
             fiftyTwoWeekHigh,
             previousClose: prev.close,
             high20Day: parseFloat(max20D.toFixed(2)),
+            low20Day: parseFloat(min20D.toFixed(2)),
             prev20DH: parseFloat(max20D.toFixed(2)),
             prev50DH: parseFloat(max50D.toFixed(2)),
             prev52WH: parseFloat(max52W.toFixed(2)),
@@ -3850,7 +3872,12 @@ app.get("/api/momentum-stocks", async (req, res) => {
       )
       .sort((a, b) => (b.greenSignalScore || 0) - (a.greenSignalScore || 0))
       .slice(0, 3)
-      .map(stock => ({ ...stock, scannerLabel: "HIGHEST CONVICTION" }));
+      .map(stock => ({
+        ...stock,
+        scannerLabel: "HIGHEST CONVICTION",
+        signalBar: Math.max(0, Math.min(100, stock.greenSignalScore || 0)),
+        signalBarLabel: "CONVICTION SCORE"
+      }));
     const volumeExplosion = [...finalRanked].sort((a, b) => b.volumeRatio - a.volumeRatio).slice(0, 6);
     let freshBreakouts = finalRanked.filter(s => s.isBreakout);
     if (freshBreakouts.length < 6) {
