@@ -2557,6 +2557,34 @@ function buildLiveScannerTables(stocks: any[]) {
     return picked;
   };
   const nearClose = isWithinThirtyMinutesOfMarketClose();
+  const withIntradayConfirmations = (stock: any) => {
+    const adx = Number(stock.adx?.adx ?? stock.adx ?? 0);
+    const rsi = Number(stock.rsi ?? 50);
+    const vwap = Number(stock.vwap ?? 0);
+    const close = Number(stock.close ?? stock.currentPrice ?? 0);
+    const adxTrending = adx >= 20;
+    const rsiMomentum = rsi >= 45 && rsi <= 72;
+    const vwapConfirmed = vwap > 0 && close > vwap;
+    const reasons = Array.isArray(stock.greenSignalReasons) ? [...stock.greenSignalReasons] : [];
+
+    reasons.push(adxTrending ? `✓ ADX ${adx.toFixed(0)} — strong trend` : `✗ ADX ${adx.toFixed(0)} — choppy, avoid`);
+    if (rsiMomentum) {
+      reasons.push(`✓ RSI ${rsi.toFixed(0)} — momentum zone`);
+    } else if (rsi > 72) {
+      reasons.push(`✗ RSI ${rsi.toFixed(0)} — overbought`);
+    } else {
+      reasons.push(`✗ RSI ${rsi.toFixed(0)} — below momentum zone`);
+    }
+    reasons.push(vwapConfirmed ? "✓ Price above VWAP — institutional zone" : "✗ Price below VWAP — weak setup");
+
+    return {
+      ...stock,
+      greenSignalReasons: reasons,
+      intradayAdxTrending: adxTrending,
+      intradayRsiMomentum: rsiMomentum,
+      intradayVwapConfirmed: vwapConfirmed
+    };
+  };
   const withIntradayBreakoutBoost = (stock: any) => {
     const breakoutConfirmed =
       Number.isFinite(stock.high5Day) &&
@@ -2578,10 +2606,14 @@ function buildLiveScannerTables(stocks: any[]) {
     };
   };
   const intraday = stocks
+    .map(withIntradayConfirmations)
     .filter(stock =>
       (stock.volumeRatio || 0) >= 2.0 &&
       (stock.changePercent || 0) >= 1.5 &&
       stock.currentPrice > stock.ema20 &&
+      stock.intradayAdxTrending &&
+      stock.intradayRsiMomentum &&
+      stock.intradayVwapConfirmed &&
       !nearClose
     )
     .map(withIntradayBreakoutBoost)
@@ -3612,6 +3644,7 @@ app.get("/api/momentum-stocks", async (req, res) => {
             name,
             sector,
             currentPrice: parseFloat(currentPrice.toFixed(2)),
+            close: parseFloat(currentPrice.toFixed(2)),
             changePercent: parseFloat(changePercent.toFixed(2)),
             suggestedBuyPrice,
             catalystNewsReason: catalystSnapshot.catalystNewsReason,
