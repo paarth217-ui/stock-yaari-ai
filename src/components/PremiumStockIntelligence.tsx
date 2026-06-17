@@ -1749,6 +1749,7 @@ export default function PremiumStockIntelligence({
   onAddWatchlist,
   onRemoveWatchlist,
   onOpenPaperBuy,
+  onSellPosition,
   onRefresh
 }: Props) {
   const [query, setQuery] = useState("");
@@ -2322,14 +2323,23 @@ export default function PremiumStockIntelligence({
                   ) : (
                     <div className="space-y-3">
                       {enrichedHoldings.map(holding => (
-                        <div key={holding.ticker} className="grid grid-cols-2 gap-3 rounded-3xl border border-white/10 bg-[#081322] p-4 md:grid-cols-5">
-                          <div className="col-span-2">
-                            <strong className="text-white">{holding.ticker}</strong>
-                            <p className="text-xs text-slate-400">{holding.name}</p>
+                        <div key={holding.ticker} className="flex flex-col gap-3 rounded-3xl border border-white/10 bg-[#081322] p-4 md:flex-row md:items-center md:justify-between">
+                          <div className="grid min-w-0 flex-1 grid-cols-2 gap-3 md:grid-cols-5">
+                            <div className="col-span-2">
+                              <strong className="text-white">{holding.ticker}</strong>
+                              <p className="truncate text-xs text-slate-400">{holding.name}</p>
+                            </div>
+                            <div><p className="text-xs text-slate-500">Qty</p><strong>{holding.quantity}</strong></div>
+                            <div><p className="text-xs text-slate-500">Value</p><strong>Rs {holding.value.toLocaleString("en-IN", { maximumFractionDigits: 2 })}</strong></div>
+                            <div><p className="text-xs text-slate-500">P&L</p><strong className={holding.pnl >= 0 ? "text-emerald-400" : "text-red-400"}>{holding.pnl >= 0 ? "+" : ""}Rs {holding.pnl.toLocaleString("en-IN", { maximumFractionDigits: 2 })}</strong></div>
                           </div>
-                          <div><p className="text-xs text-slate-500">Qty</p><strong>{holding.quantity}</strong></div>
-                          <div><p className="text-xs text-slate-500">Value</p><strong>Rs {holding.value.toLocaleString("en-IN", { maximumFractionDigits: 2 })}</strong></div>
-                          <div><p className="text-xs text-slate-500">P&L</p><strong className={holding.pnl >= 0 ? "text-emerald-400" : "text-red-400"}>{holding.pnl >= 0 ? "+" : ""}Rs {holding.pnl.toLocaleString("en-IN", { maximumFractionDigits: 2 })}</strong></div>
+                          <button
+                            type="button"
+                            onClick={() => onSellPosition?.(holding.ticker, holding.quantity, holding.currentPrice)}
+                            className="flex-shrink-0 rounded-lg border border-red-500/30 bg-red-500/20 px-3 py-1.5 text-xs font-bold text-red-400 transition-all hover:border-red-400 hover:bg-red-500/40 hover:text-red-300"
+                          >
+                            SELL
+                          </button>
                         </div>
                       ))}
                     </div>
