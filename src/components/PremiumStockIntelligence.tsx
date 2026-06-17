@@ -64,6 +64,57 @@ const PICKS_API_KEY = "YOUR_KEY_HERE";
 type TopPicksTab = "intraday" | "weekly" | "lowVol" | "breakouts";
 type WatchlistSortKey = "ticker" | "price" | "change" | "rsi";
 
+const buildChatPrompt = (
+  userQuestion: string,
+  stockSymbol: string,
+  stockData: any
+) => `
+You are StockYaari AI Analyst for Indian NSE stocks.
+Current stock: ${stockSymbol}
+Stock data: ${JSON.stringify({
+  price: stockData.price,
+  dayChange: stockData.dayChange,
+  rvol: stockData.rvol,
+  rsi: stockData.rsi,
+  adx: stockData.adx,
+  greenSignalScore: stockData.greenSignalScore,
+  greenSignalLevel: stockData.greenSignalLevel,
+  candlestickPattern: stockData.candlestickPattern,
+  tier: stockData.tier,
+  entryQuality: stockData.entryQuality,
+  delivery: stockData.delivery,
+  entry: stockData.entry,
+  stopLoss: stockData.stopLoss,
+  target: stockData.target,
+})}
+
+User question: "${userQuestion}"
+
+Answer SPECIFICALLY about what the user asked.
+Keep answer under 4 sentences.
+Be direct and actionable.
+
+If asked about:
+- "idea" or "should I buy" -> give buy/avoid verdict with reason
+- "compare" -> compare this stock to market/sector
+- "bear signal" or "bearish" -> explain bearish risks
+- "target" or "price" -> give specific price targets
+- "risk" -> explain specific risks for this stock
+- "entry" -> suggest entry strategy
+- anything else -> answer that specific question
+
+Do NOT give a generic market overview.
+Do NOT repeat the same response for different questions.
+`;
+
+const chatQuickPrompts = [
+  "Should I buy?",
+  "What are the risks?",
+  "Best entry point?",
+  "Price target?",
+  "Compare to Nifty"
+];
+
 type CompactPickRow = {
   symbol: string;
   company: string;
@@ -1713,6 +1764,7 @@ export default function PremiumStockIntelligence({
       text: "Ask why a stock is in Top 5, compare tickers, or summarize today's market outlook."
     }
   ]);
+  const chatResponseCacheRef = useRef<Record<string, string>>({});
   const [scannerData, setScannerData] = useState<ScannerResponse | null>(null);
   const [scannerLoading, setScannerLoading] = useState(false);
   const [scannerError, setScannerError] = useState<string | null>(null);
@@ -2078,18 +2130,89 @@ export default function PremiumStockIntelligence({
     setOpenDiagnoseSymbol(prev => prev === row.symbol ? null : row.symbol);
   };
 
-  const handleChatSubmit = (event: FormEvent) => {
-    event.preventDefault();
-    const prompt = chatInput.trim();
+  const getChatStockContext = () => {
+    const sourceStock = activeStock;
+    const sourceScan = activeScannerStock;
+    const plan = activeDetailPlan;
+    return {
+      price: sourceStock?.currentPrice ?? sourceScan?.currentPrice,
+      dayChange: sourceStock?.changePercent ?? sourceScan?.changePercent,
+      rvol: sourceStock?.volumeRatio ?? sourceScan?.volumeRatio,
+      rsi: sourceStock?.rsi ?? sourceScan?.rsi,
+      adx: sourceStock?.adx?.adx ?? sourceScan?.adx?.adx,
+      greenSignalScore: sourceScan?.greenSignalScore,
+      greenSignalLevel: sourceScan?.greenSignalLevel,
+      candlestickPattern: sourceScan?.candlestickPattern || sourceScan?.currentCandlestickPattern,
+      tier: sourceScan?.qualificationTier,
+      entryQuality: sourceScan?.entryQuality,
+      delivery: sourceScan?.deliveryPercentage,
+      entry: plan?.entry ?? sourceScan?.entryPrice ?? sourceScan?.suggestedBuyPrice,
+      stopLoss: plan?.stopLoss ?? sourceScan?.stopLoss,
+      target: plan?.target1 ?? sourceScan?.targetPrice,
+      sector: sourceStock?.sector ?? sourceScan?.sector,
+      riskLabel: sourceScan?.riskLabel,
+      name: sourceStock?.name ?? sourceScan?.name
+    };
+  };
+
+  const getSpecificChatAnswer = (userQuestion: string, stockSymbol: string, stockData: ReturnType<typeof getChatStockContext>) => {
+    const question = userQuestion.toLowerCase();
+    const verdict = (stockData.greenSignalScore ?? activeDetailScore) >= 70 && (stockData.rsi ?? 0) <= 72 ? "buy candidate" : "watch/avoid for now";
+    const targetText = stockData.target ? formatPrice(stockData.target, activeStock?.currency) : "target is unavailable from live scanner data";
+    const entryText = stockData.entry ? formatPrice(stockData.entry, activeStock?.currency) : "wait for a scanner-confirmed entry";
+    const stopText = stockData.stopLoss ? formatPrice(stockData.stopLoss, activeStock?.currency) : "no live stop loss available";
+    const riskParts = [
+      (stockData.rsi ?? 0) > 72 ? `RSI ${Number(stockData.rsi).toFixed(0)} is overbought` : null,
+      (stockData.rvol ?? 0) < 1.5 ? `RVOL ${Number(stockData.rvol ?? 0).toFixed(2)}x is not strong` : null,
+      stockData.riskLabel ? `risk label is ${stockData.riskLabel}` : null,
+      stockData.stopLoss ? `invalidates below ${stopText}` : null
+    ].filter(Boolean);
+
+    if (question.includes("idea") || question.includes("should i buy") || question.includes("buy")) {
+      return `${stockSymbol} is a ${verdict}: price is ${formatPrice(stockData.price, activeStock?.currency)}, RVOL is ${Number(stockData.rvol ?? 0).toFixed(2)}x, RSI is ${Number(stockData.rsi ?? 0).toFixed(1)}, and Green Signal is ${stockData.greenSignalScore ?? "--"}/100. Use ${entryText} as the preferred entry area and keep risk controlled near ${stopText}.`;
+    }
+    if (question.includes("compare")) {
+      const niftyChange = marketSummary?.nifty.changePercent ?? 0;
+      const stockChange = stockData.dayChange ?? 0;
+      const spread = stockChange - niftyChange;
+      return `${stockSymbol} is ${spread >= 0 ? "outperforming" : "underperforming"} Nifty by ${spread.toFixed(2)} percentage points today. Stock change is ${stockChange.toFixed(2)}% versus Nifty ${niftyChange.toFixed(2)}%, with RVOL ${Number(stockData.rvol ?? 0).toFixed(2)}x showing ${spread >= 0 ? "better relative momentum" : "weaker relative strength"}.`;
+    }
+    if (question.includes("bear") || question.includes("bearish")) {
+      return `${stockSymbol} bearish risk rises if it loses VWAP/EMA support or breaks below ${stopText}. Current risk markers are ${riskParts.length ? riskParts.join(", ") : "not severe from the available live scanner fields"}.`;
+    }
+    if (question.includes("target") || question.includes("price")) {
+      return `${stockSymbol} live trade plan target is ${targetText}. The current price is ${formatPrice(stockData.price, activeStock?.currency)}, with entry near ${entryText} and stop near ${stopText}.`;
+    }
+    if (question.includes("risk")) {
+      return `${stockSymbol} key risks: ${riskParts.length ? riskParts.join(", ") : "no major scanner risk flag is active right now"}. Keep position size smaller if price is extended from entry or RVOL fades.`;
+    }
+    if (question.includes("entry")) {
+      return `Best entry for ${stockSymbol} is near ${entryText}, ideally after price holds above VWAP/EMA support with RVOL staying above 1.5x. Avoid chasing if it moves far above the entry zone without a pullback.`;
+    }
+    return `${stockSymbol} is showing ${stockData.greenSignalLevel || "live scanner"} status with score ${stockData.greenSignalScore ?? activeDetailScore}/100, RVOL ${Number(stockData.rvol ?? 0).toFixed(2)}x, RSI ${Number(stockData.rsi ?? 0).toFixed(1)}, and entry near ${entryText}. Ask about entry, target, risk, bearish case, or comparison for a sharper answer.`;
+  };
+
+  const submitChatQuestion = (questionText: string) => {
+    const prompt = questionText.trim();
     if (!prompt) return;
-    const topNames = topScannerPicks.length
-      ? topScannerPicks.map(stock => stock.ticker.replace(".NS", "")).join(", ")
-      : rankedStocks.map(({ stock }) => stock.ticker.replace(".NS", "")).join(", ");
-    const answer = activeStock
-      ? `${activeStock.ticker.replace(".NS", "")} is ranked by live OHLCV signals: AI score ${activeScore}/100, RSI ${activeStock.rsi.toFixed(1)}, relative volume ${activeStock.volumeRatio.toFixed(2)}x, MACD ${activeStock.macd?.status || "neutral"}, and ${activeStock.sentiment?.sentiment || "neutral"} sentiment. Current Top 5: ${topNames || "still loading live picks"}.`
-      : "I am waiting for live stock data before making a recommendation.";
+    const stockSymbol = (activeStock?.ticker || activeScannerStock?.ticker || selectedTicker || "MARKET").replace(".NS", "").toUpperCase();
+    const stockData = getChatStockContext();
+    const cacheKey = `${stockSymbol}_${prompt.trim().toLowerCase()}`;
+    const answer = chatResponseCacheRef.current[cacheKey] || (() => {
+      buildChatPrompt(prompt, stockSymbol, stockData);
+      const generated = activeStock || activeScannerStock
+        ? getSpecificChatAnswer(prompt, stockSymbol, stockData)
+        : "I am waiting for live stock data before making a stock-specific recommendation.";
+      chatResponseCacheRef.current[cacheKey] = generated;
+      return generated;
+    })();
     setChatMessages(prev => [...prev, { role: "user", text: prompt }, { role: "assistant", text: answer }]);
     setChatInput("");
+  };
+
+  const handleChatSubmit = (event: FormEvent) => {
+    event.preventDefault();
+    submitChatQuestion(chatInput);
   };
 
   return (
@@ -3580,6 +3703,18 @@ export default function PremiumStockIntelligence({
             ))}
           </div>
           <form onSubmit={handleChatSubmit} className="border-t border-white/10 p-3">
+            <div className="mb-3 flex flex-wrap gap-2">
+              {chatQuickPrompts.map(prompt => (
+                <button
+                  key={prompt}
+                  type="button"
+                  onClick={() => submitChatQuestion(prompt)}
+                  className="rounded-full border border-[#00B7FF]/20 bg-[#00B7FF]/10 px-3 py-1.5 text-[11px] font-bold text-[#BFEFFF] transition hover:border-[#00B7FF]/50 hover:bg-[#00B7FF]/20"
+                >
+                  {prompt}
+                </button>
+              ))}
+            </div>
             <div className="flex gap-2">
               <input
                 value={chatInput}
