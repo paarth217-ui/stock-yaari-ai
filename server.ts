@@ -32,17 +32,59 @@ const MIN_DISCOVERY_ADTV_CR = 0;
 const MIN_DISCOVERY_AVG_VOLUME = 0;
 const MIN_DISCOVERY_PRICE = 10;
 const MIN_DISCOVERY_MARKET_CAP_CR = 300;
-const SECTOR_RELATIVE_STRENGTH_REPRESENTATIVES: Record<string, string[]> = {
-  "Banking & Finance": ["HDFCBANK", "ICICIBANK", "SBIN", "KOTAKBANK", "AXISBANK", "BANDHANBNK", "FEDERALBNK", "AUBANK"],
-  "Pharma & Healthcare": ["SUNPHARMA", "DRREDDY", "CIPLA", "DIVISLAB", "AUROPHARMA", "ALKEM", "TORNTPHARM", "LUPIN"],
-  "Auto & EV": ["MARUTI", "TATAMOTORS", "M&M", "BAJAJ-AUTO", "HEROMOTOCO", "TVSMOTOR", "EICHERMOT", "OLECTRA"],
-  "Defense & PSU": ["HAL", "BEL", "GRSE", "COCHINSHIP", "MAZAGON", "BHEL", "NTPC", "POWERGRID"],
-  "FMCG & Consumer": ["HINDUNILVR", "ITC", "NESTLEIND", "BRITANNIA", "DABUR", "MARICO", "GODREJCP", "EMAMILTD"],
-  "Realty & Infrastructure": ["DLF", "GODREJPROP", "OBEROIRLTY", "PRESTIGE", "PHOENIXLTD", "LT", "KEC", "KALPATPOWR"],
-  "Capital Goods & Manufacturing": ["ABB", "SIEMENS", "HAVELLS", "VOLTAS", "CUMMINSIND", "THERMAX", "BHARATFORG", "TIINDIA"],
-  "IT & Technology": ["TCS", "INFY", "HCLTECH", "WIPRO", "TECHM", "LTIM", "PERSISTENT", "COFORGE"]
-};
-const SECTOR_RELATIVE_STRENGTH_TICKERS = Object.values(SECTOR_RELATIVE_STRENGTH_REPRESENTATIVES).flat();
+const CANONICAL_SECTORS = [
+  {
+    name: "Banking & Finance",
+    aliases: ["Banking", "Financial Services", "Financial Services & Banking", "Banks", "NBFC", "Insurance"],
+    stocks: ["HDFCBANK", "ICICIBANK", "SBIN", "KOTAKBANK", "AXISBANK", "BANDHANBNK", "FEDERALBNK", "AUBANK", "BAJFINANCE", "HDFCLIFE"]
+  },
+  {
+    name: "IT & Technology",
+    aliases: ["Technology", "Tech & Telecom", "Technology & Telecom", "Information Technology", "IT Services"],
+    stocks: ["TCS", "INFY", "HCLTECH", "WIPRO", "TECHM", "LTIM", "PERSISTENT", "COFORGE", "MPHASIS", "OFSS"]
+  },
+  {
+    name: "Healthcare & Pharma",
+    aliases: ["Healthcare & Pharma", "Pharma", "Healthcare", "Pharmaceuticals", "Biotechnology"],
+    stocks: ["SUNPHARMA", "DRREDDY", "CIPLA", "DIVISLAB", "AUROPHARMA", "ALKEM", "TORNTPHARM", "LUPIN"]
+  },
+  {
+    name: "Defense & Aerospace",
+    aliases: ["Defense & Aerospace", "Defense", "Aerospace", "Defence"],
+    stocks: ["HAL", "BEL", "GRSE", "COCHINSHIP", "MAZDOCK", "BHEL", "BEML", "PARAS"]
+  },
+  {
+    name: "Auto & EV",
+    aliases: ["Automotive", "Auto", "Automobile", "EV", "Electric Vehicles"],
+    stocks: ["MARUTI", "TATAMOTORS", "M&M", "BAJAJ-AUTO", "HEROMOTOCO", "TVSMOTOR", "EICHERMOT", "OLECTRA"]
+  },
+  {
+    name: "Energy & Power",
+    aliases: ["Energy", "Energy & Retail", "Energy & Refining", "Energy & Infrastructure", "Power & Utilities", "Power & Renewable Energy", "Renewables", "Oil & Gas"],
+    stocks: ["NTPC", "POWERGRID", "TATAPOWER", "ADANIPOWER", "SUZLON", "CGPOWER", "CESC", "TORNTPOWER", "RELIANCE", "ONGC"]
+  },
+  {
+    name: "Metals & Mining",
+    aliases: ["Metals", "Metals & Mining", "Mining", "Steel", "Commodities"],
+    stocks: ["TATASTEEL", "JSWSTEEL", "HINDALCO", "VEDL", "COALINDIA", "NMDC", "HINDCOPPER", "SAIL"]
+  },
+  {
+    name: "Realty & Infrastructure",
+    aliases: ["Real Estate & Construction", "Infrastructure & Real Estate", "Realty", "Real Estate", "Construction", "Infrastructure"],
+    stocks: ["DLF", "GODREJPROP", "OBEROIRLTY", "PRESTIGE", "PHOENIXLTD", "NBCC", "BRIGADE", "SOBHA"]
+  },
+  {
+    name: "FMCG & Consumer",
+    aliases: ["Consumer Goods", "Consumer Goods & Retail", "FMCG", "Consumer", "Retail"],
+    stocks: ["HINDUNILVR", "ITC", "NESTLEIND", "BRITANNIA", "DABUR", "MARICO", "GODREJCP", "DMART"]
+  },
+  {
+    name: "Capital Goods",
+    aliases: ["Capital Goods & Manufacturing", "Manufacturing", "Industrials", "Engineering", "Chemicals", "Specialty Chemicals", "General & Diversified"],
+    stocks: ["ABB", "SIEMENS", "HAVELLS", "VOLTAS", "CUMMINSIND", "THERMAX", "BHARATFORG", "TIINDIA"]
+  }
+];
+const CANONICAL_SECTOR_TICKERS = CANONICAL_SECTORS.flatMap(sector => sector.stocks);
 
 function ensurePortAvailable(port: number): Promise<boolean> {
   return new Promise(resolve => {
@@ -2400,14 +2442,49 @@ function checkRangeBounce(history: any[]): boolean {
   return Number.isFinite(support) && last.close <= support * 1.002 && last.close > last.open && last.close > prev.close;
 }
 
+function normalizeSectorText(value: string) {
+  return value
+    .toUpperCase()
+    .replace(/[â€”â€“—–]/g, "-")
+    .replace(/&/g, " AND ")
+    .replace(/[^A-Z0-9]+/g, " ")
+    .trim();
+}
+
 function getRepresentativeSectorByTicker(ticker: string): string | null {
   const normalizedTicker = normalizeIndianTicker(ticker);
-  for (const [sector, symbols] of Object.entries(SECTOR_RELATIVE_STRENGTH_REPRESENTATIVES)) {
-    if (symbols.some(symbol => normalizeIndianTicker(symbol) === normalizedTicker)) {
-      return sector;
+  for (const sector of CANONICAL_SECTORS) {
+    if (sector.stocks.some(symbol => normalizeIndianTicker(symbol) === normalizedTicker)) {
+      return sector.name;
     }
   }
   return null;
+}
+
+function getCanonicalSectorByName(industryOrSector?: string | null): string {
+  const normalizedValue = normalizeSectorText(String(industryOrSector || "General & Diversified"));
+  for (const sector of CANONICAL_SECTORS) {
+    const labels = [sector.name, ...sector.aliases].map(normalizeSectorText);
+    if (labels.some(label => normalizedValue === label || normalizedValue.includes(label) || label.includes(normalizedValue))) {
+      return sector.name;
+    }
+  }
+
+  let bestSector = "Capital Goods";
+  let bestScore = 0;
+  const valueTokens = new Set(normalizedValue.split(" ").filter(Boolean));
+  for (const sector of CANONICAL_SECTORS) {
+    const labels = [sector.name, ...sector.aliases].map(normalizeSectorText);
+    const score = labels.reduce((total, label) => {
+      const labelTokens = label.split(" ").filter(Boolean);
+      return total + labelTokens.filter(token => valueTokens.has(token)).length;
+    }, 0);
+    if (score > bestScore) {
+      bestScore = score;
+      bestSector = sector.name;
+    }
+  }
+  return bestSector;
 }
 
 // Sector-by-Ticker smart classifier
@@ -2415,26 +2492,27 @@ function getSectorByTicker(ticker: string): string {
   const t = ticker.trim().toUpperCase();
   const representativeSector = getRepresentativeSectorByTicker(t);
   if (representativeSector) return representativeSector;
-  if (STOCK_NAMES[t]) return STOCK_NAMES[t].sector;
+  if (STOCK_NAMES[t]) return getCanonicalSectorByName(STOCK_NAMES[t].sector);
   const match = SEARCHABLE_STOCKS.find(s => s.ticker === t);
-  if (match) return match.sector;
+  if (match) return getCanonicalSectorByName(match.sector);
 
-  if (t.includes("CHEM")) return "Chemicals";
+  if (t.includes("CHEM")) return "Capital Goods";
   if (t.includes("BANK") || t.includes("BNK") || t.includes("FIN") || t.includes("MUTHOOT") || t.includes("INSUR") || t.includes("RECLTD") || t.includes("PFC") || t.includes("FINANCE")) return "Banking & Finance";
   if (t.includes("STEEL") || t.includes("COPPER") || t.includes("ALUM") || t.includes("SAIL") || t.includes("HINDALCO") || t.includes("JSW") || t.includes("METAL")) return "Metals & Mining";
-  if (t.includes("POWER") || t.includes("ENERGY") || t.includes("RENEW") || t.includes("SUZLON") || t.includes("NHPC") || t.includes("SJVN") || t.includes("COAL") || t.includes("OIL") || t.includes("ONGC") || t.includes("GAS") || t.includes("BPCL") || t.includes("IOC") || t.includes("IREDA") || t.includes("RENEWABLE")) return "Power & Renewable Energy";
+  if (t.includes("POWER") || t.includes("ENERGY") || t.includes("RENEW") || t.includes("SUZLON") || t.includes("NHPC") || t.includes("SJVN") || t.includes("COAL") || t.includes("OIL") || t.includes("ONGC") || t.includes("GAS") || t.includes("BPCL") || t.includes("IOC") || t.includes("IREDA") || t.includes("RENEWABLE")) return "Energy & Power";
   if (t.includes("INFRA") || t.includes("BUILD") || t.includes("NBCC") || t.includes("CONSTR") || t.includes("DLF") || t.includes("OBEROI") || t.includes("REALTY") || t.includes("RESTAURANT") || t.includes("HOTEL")) return "Realty & Infrastructure";
-  if (t.includes("PHARMA") || t.includes("BIOCON") || t.includes("REDDY") || t.includes("CIPLA") || t.includes("LAB") || t.includes("HEALTH") || t.includes("MED")) return "Pharma & Healthcare";
+  if (t.includes("PHARMA") || t.includes("BIOCON") || t.includes("REDDY") || t.includes("CIPLA") || t.includes("LAB") || t.includes("HEALTH") || t.includes("MED")) return "Healthcare & Pharma";
   if (t.includes("TECH") || t.includes("TCS") || t.includes("WIPRO") || t.includes("INFY") || t.includes("SOFT") || t.includes("TELE") || t.includes("COMM") || t.includes("SYSTEM") || t.includes("COFORGE") || t.includes("LTIM")) return "IT & Technology";
   if (t.includes("MOTOR") || t.includes("AUTO") || t.includes("LEY") || t.includes("TYRE")) return "Auto & EV";
-  if (t.includes("RVNL") || t.includes("IRFC") || t.includes("IRCON") || t.includes("RAIL") || t.includes("RITES")) return "Railways & Logistics";
-  if (t.includes("BEL") || t.includes("HAL") || t.includes("DEFENCE") || t.includes("SHIP") || t.includes("COCHIN")) return "Defense & PSU";
+  if (t.includes("RVNL") || t.includes("IRFC") || t.includes("IRCON") || t.includes("RAIL") || t.includes("RITES")) return "Realty & Infrastructure";
+  if (t.includes("BEL") || t.includes("HAL") || t.includes("DEFENCE") || t.includes("DEFENSE") || t.includes("SHIP") || t.includes("COCHIN")) return "Defense & Aerospace";
   if (t.includes("CONSUM") || t.includes("FOOD") || t.includes("ITC") || t.includes("AMUL") || t.includes("RETAIL") || t.includes("MCDOWELL") || t.includes("ZOMATO") || t.includes("NYKAA") || t.includes("APPR") || t.includes("HALDER")) return "FMCG & Consumer";
   
-  return "General & Diversified";
+  return "Capital Goods";
 }
 
 function normalizeReadableSector(industryOrSector?: string | null): string {
+  return getCanonicalSectorByName(industryOrSector);
   const value = String(industryOrSector || "").trim();
   if (!value) return "General & Diversified";
   const normalizedValue = value.replace(/[—–]/g, "-");
@@ -2707,7 +2785,7 @@ app.get("/api/momentum-stocks", async (req, res) => {
         .filter(stock => stock.market === "IN")
         .map(stock => stock.ticker),
       ...Object.keys(STOCK_NAMES),
-      ...SECTOR_RELATIVE_STRENGTH_TICKERS
+      ...CANONICAL_SECTOR_TICKERS
     ].map(normalizeIndianTicker)));
 
     const userUniverse = String(req.query.userTickers || "")
@@ -3671,8 +3749,11 @@ app.get("/api/momentum-stocks", async (req, res) => {
 
     // Compute dynamic sectors map (Priority 3: Sector-relative Strength)
     const sectorsMap: Record<string, { totalRS: number; totalGain: number; totalWeeklyGain: number; count: number; tickers: string[] }> = {};
+    CANONICAL_SECTORS.forEach(sector => {
+      sectorsMap[sector.name] = { totalRS: 0, totalGain: 0, totalWeeklyGain: 0, count: 0, tickers: [] };
+    });
     filteredResults.forEach(item => {
-      const sec = item.sector || "General & Diversified";
+      const sec = normalizeReadableSector(item.sector || getSectorByTicker(item.ticker));
       if (!sectorsMap[sec]) {
         sectorsMap[sec] = { totalRS: 0, totalGain: 0, totalWeeklyGain: 0, count: 0, tickers: [] };
       }
@@ -3685,9 +3766,9 @@ app.get("/api/momentum-stocks", async (req, res) => {
 
     const sectorsArray = Object.keys(sectorsMap).map(sec => {
       const groupData = sectorsMap[sec];
-      const avgDayChange = parseFloat((groupData.totalGain / groupData.count).toFixed(2));
-      const avgWeeklyChange = parseFloat((groupData.totalWeeklyGain / groupData.count).toFixed(2));
-      const avgRS = parseFloat((groupData.totalRS / groupData.count).toFixed(2));
+      const avgDayChange = groupData.count ? parseFloat((groupData.totalGain / groupData.count).toFixed(2)) : 0;
+      const avgWeeklyChange = groupData.count ? parseFloat((groupData.totalWeeklyGain / groupData.count).toFixed(2)) : 0;
+      const avgRS = groupData.count ? parseFloat((groupData.totalRS / groupData.count).toFixed(2)) : 0;
       const sectorRelativeStrengthVsNifty = parseFloat((avgDayChange - niftyChangePct).toFixed(2));
       const strengthScore = Math.min(99, Math.max(10, 50 + Math.round(avgRS * 2.5)));
 
@@ -3703,18 +3784,19 @@ app.get("/api/momentum-stocks", async (req, res) => {
       };
     });
 
-    // Sort sectors by score
-    sectorsArray.sort((a, b) => b.sectorStrengthScore - a.sectorStrengthScore);
+    // Sort sectors by today's average move so the strongest sector is first.
+    sectorsArray.sort((a, b) => b.avgPriceChangePct - a.avgPriceChangePct);
     const sectorMedianRsMap = new Map<string, number>();
     Object.keys(sectorsMap).forEach(sec => {
-      const sectorStocks = filteredResults.filter(item => (item.sector || "General & Diversified") === sec);
+      const sectorStocks = filteredResults.filter(item => normalizeReadableSector(item.sector || getSectorByTicker(item.ticker)) === sec);
       sectorMedianRsMap.set(sec, median(sectorStocks.map(item => item.rsComposite ?? item.rsAverage ?? 0)));
     });
 
     // Process the Priority 3 logic: stock > sector > Nifty!
     const rankedResults = filteredResults.map(item => {
-      const mappedSector = sectorsArray.find(s => s.sector === item.sector) || { 
-        sector: item.sector, 
+      const canonicalItemSector = normalizeReadableSector(item.sector || getSectorByTicker(item.ticker));
+      const mappedSector = sectorsArray.find(s => s.sector === canonicalItemSector) || { 
+        sector: canonicalItemSector, 
         avgPriceChangePct: 0, 
         avgSectorRS: 0,
         niftyRelativeStrength: 0,
@@ -3723,7 +3805,7 @@ app.get("/api/momentum-stocks", async (req, res) => {
 
       const stockRSVsSector = parseFloat((item.rsAverage - mappedSector.avgSectorRS).toFixed(2));
       const sectorRSVsNifty = mappedSector.niftyRelativeStrength;
-      const sectorMedianRS = sectorMedianRsMap.get(item.sector || "General & Diversified") || 0;
+      const sectorMedianRS = sectorMedianRsMap.get(canonicalItemSector) || 0;
       const rsVsSector = (item.rsComposite ?? item.rsAverage ?? 0) > sectorMedianRS;
       const tripleBadge = item.rsVsNifty === true && rsVsSector && (item.rsComposite ?? item.rsAverage ?? 0) > 0;
 

@@ -2671,34 +2671,30 @@ export default function PremiumStockIntelligence({
                   <h2 className="text-2xl font-black">Sector Relative Strength Leaders</h2>
                   <p className="text-sm text-slate-400">Shows which sectors are leading today, for example Technology, Pharma, Metals and Energy.</p>
                 </div>
-                <span className="rounded-2xl border border-white/10 px-3 py-2 text-xs font-bold text-slate-400">{sectorLeaders.length} sectors tracked</span>
+                <span className="rounded-2xl border border-white/10 px-3 py-2 text-xs font-bold text-slate-400">10 sectors tracked</span>
               </div>
-              <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
+              <div className="grid grid-cols-1 gap-2 md:grid-cols-2 xl:grid-cols-5">
                 {sectorLeaders.map(sector => (
-                  <div key={sector.sector} className="rounded-3xl border border-white/10 bg-[#0A1728]/80 p-4">
-                    <div className="mb-3 flex items-start justify-between gap-3">
+                  <div key={sector.sector} className="h-[180px] rounded-lg border border-gray-800 bg-[#0d1117] p-3">
+                    <div className="mb-1 flex items-start justify-between gap-2">
                       <div>
-                        <h3 className="font-black text-white">{sector.sector}</h3>
-                        <p className="text-xs text-slate-500">{sector.count} live stocks in scan</p>
+                        <h3 className="text-sm font-bold text-white">{sector.sector}</h3>
                       </div>
                       <div className="text-right">
-                        <strong className={sector.avgChange >= 0 ? "text-emerald-400" : "text-red-400"}>
+                        <strong className={`text-sm font-bold ${sector.avgChange >= 0 ? "text-green-400" : "text-red-400"}`}>
                           {sector.avgChange >= 0 ? "+" : ""}{sector.avgChange.toFixed(2)}%
                         </strong>
-                        <span className="block text-xs text-slate-500">Sector move</span>
                       </div>
                     </div>
-                    <div className="mb-4 h-2 overflow-hidden rounded-full bg-white/10">
-                      <div className={`h-full ${sector.avgChange >= 0 ? "bg-emerald-400" : "bg-red-400"}`} style={{ width: `${Math.max(8, Math.min(100, Math.abs(sector.avgChange) * 18 + 18))}%` }} />
+                    <p className="mb-2 text-xs text-gray-600">{sector.count} stocks in scan</p>
+                    <div className="mb-3 h-1 w-full rounded-full bg-gray-800">
+                      <div className={`h-1 rounded-full ${sector.avgChange >= 0 ? "bg-green-400" : "bg-red-400"}`} style={{ width: `${Math.min(Math.abs(sector.avgChange) * 15, 100)}%` }} />
                     </div>
-                    <div className="space-y-2">
-                      {sector.leaders.map(stock => (
-                        <button key={stock.ticker} onClick={() => openStockDetail(stock.ticker)} className="grid w-full grid-cols-[1fr_auto] rounded-2xl bg-white/[0.04] p-3 text-left transition hover:bg-white/[0.07]">
-                          <span>
-                            <strong className="block text-sm text-white">{stock.ticker.replace(".NS", "")}</strong>
-                            <span className="text-xs text-slate-500">AI {Math.round(stock.momentumScore ?? stock.finalScore ?? stock.greenSignalScore ?? 0)}/100</span>
-                          </span>
-                          <span className={stock.changePercent >= 0 ? "text-emerald-400" : "text-red-400"}>
+                    <div>
+                      {sector.leaders.slice(0, 2).map(stock => (
+                        <button key={stock.ticker} onClick={() => openStockDetail(stock.ticker)} className="flex w-full items-center justify-between py-0.5 text-left">
+                          <span className="text-xs font-bold text-gray-300">{stock.ticker.replace(".NS", "").replace(".BO", "")}</span>
+                          <span className={`text-xs font-mono ${stock.changePercent >= 0 ? "text-green-400" : "text-red-400"}`}>
                             {stock.changePercent >= 0 ? "+" : ""}{stock.changePercent.toFixed(2)}%
                           </span>
                         </button>
