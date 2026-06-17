@@ -2411,6 +2411,95 @@ function getSectorByTicker(ticker: string): string {
   return "General & Diversified";
 }
 
+function normalizeReadableSector(industryOrSector?: string | null): string {
+  const value = String(industryOrSector || "").trim();
+  if (!value) return "General & Diversified";
+  const sectorMap: Record<string, string> = {
+    "Software—Application": "Technology",
+    "Software-Application": "Technology",
+    "Banks—Regional": "Banking",
+    "Banks-Regional": "Banking",
+    "Aerospace & Defense": "Defense & Aerospace",
+    "Specialty Chemicals": "Chemicals",
+    "Discount Stores": "Consumer Retail",
+    "Electric Utilities": "Power & Energy"
+  };
+  return sectorMap[value] || value;
+}
+
+function isWithinThirtyMinutesOfMarketClose() {
+  const now = new Date();
+  const istMinutes = ((now.getUTCHours() * 60 + now.getUTCMinutes()) + 330) % 1440;
+  const marketClose = 15 * 60 + 30;
+  return istMinutes >= marketClose - 30 && istMinutes <= marketClose;
+}
+
+function buildLiveScannerTables(stocks: any[]) {
+  const usedSymbols = new Set<string>();
+  const pickExclusive = (candidates: any[], limit: number, label: string) => {
+    const picked: any[] = [];
+    for (const stock of candidates) {
+      const symbol = stock.ticker;
+      if (!symbol || usedSymbols.has(symbol)) continue;
+      usedSymbols.add(symbol);
+      picked.push({ ...stock, scannerLabel: label });
+      if (picked.length >= limit) break;
+    }
+    return picked;
+  };
+  const nearClose = isWithinThirtyMinutesOfMarketClose();
+  const intraday = stocks
+    .filter(stock =>
+      (stock.volumeRatio || 0) >= 2.0 &&
+      (stock.changePercent || 0) >= 1.5 &&
+      stock.currentPrice > stock.ema20 &&
+      !nearClose
+    )
+    .sort((a, b) => (b.volumeRatio || 0) - (a.volumeRatio || 0));
+  const weekly = stocks
+    .filter(stock =>
+      (stock.volumeRatio || 0) >= 1.2 &&
+      (stock.changePercent || 0) >= 0.3 &&
+      stock.ema20 > stock.ema50 &&
+      (stock.expectedSwingGain || 0) >= 8 &&
+      (stock.deliveryPercentage || 0) >= 40
+    )
+    .sort((a, b) => (b.expectedSwingGain || 0) - (a.expectedSwingGain || 0));
+  const lowVolatility = stocks
+    .filter(stock =>
+      (stock.atrPercent || Number.POSITIVE_INFINITY) <= 2.0 &&
+      (stock.changePercent || 0) >= 0.2 &&
+      (stock.changePercent || 0) <= 2.5 &&
+      (stock.deliveryPercentage || 0) >= 55 &&
+      (stock.volumeRatio || 0) >= 1.0
+    )
+    .sort((a, b) => (b.deliveryPercentage || 0) - (a.deliveryPercentage || 0));
+  const emerging = stocks
+    .filter(stock =>
+      stock.currentPrice >= (stock.high20Day || stock.prev20DH || 0) * 0.97 &&
+      (stock.volumeRatio || 0) >= 1.3 &&
+      (stock.changePercent || 0) >= 0.5
+    )
+    .sort((a, b) => (b.finalScore || 0) - (a.finalScore || 0));
+
+  return {
+    intradayMomentum: pickExclusive(intraday, 10, "INTRADAY"),
+    weeklySwing: pickExclusive(weekly, 10, "SWING"),
+    lowVolatilityMomentum: pickExclusive(lowVolatility, 5, "LOW-VOL"),
+    emergingBreakouts: pickExclusive(emerging, 3, "BREAKOUT"),
+    institutionalAccumulation: stocks
+      .filter(stock => stock.institutionalAccumulationActive || stock.accumRating === "Strong Accumulation")
+      .sort((a, b) => (b.institutionalParticipation || 0) - (a.institutionalParticipation || 0))
+      .slice(0, 3)
+      .map(stock => ({ ...stock, scannerLabel: "INSTITUTIONAL" })),
+    nearQualification: stocks
+      .filter(stock => stock.qualificationTier === "Tier C")
+      .sort((a, b) => (b.finalScore || 0) - (a.finalScore || 0))
+      .slice(0, 10)
+      .map(stock => ({ ...stock, scannerLabel: "NEAR" }))
+  };
+}
+
 function scoreIntraday(c: any): number {
   return Math.round(
     c.volumeExpansionScore * 0.45 +
@@ -2492,8 +2581,8 @@ function buildStageOneTables(allCandidates: any[]) {
   const institutionalScored = withTableScore(scoreInstitutional);
   const emergingScored = withTableScore(scoreEmergingBreakout);
   const nearScored = withTableScore(scoreNearQualification);
-  const intradayScored = withTableScore(scoreIntraday).filter(candidate => candidate.tableScore >= 60);
-  const weeklyScored = withTableScore(scoreWeeklySwing).filter(candidate => candidate.tableScore >= 60);
+  const intradayScored = withTableScore(scoreIntraday).slice(0, 20);
+  const weeklyScored = withTableScore(scoreWeeklySwing).slice(0, 20);
 
   return {
     lowVolatilityMomentum: pickUnique(lowVolScored, 5),
@@ -2938,7 +3027,7 @@ app.get("/api/momentum-stocks", async (req, res) => {
           const matchedProfile = SEARCHABLE_STOCKS.find(s => s.ticker === ticker) || STOCK_NAMES[ticker];
           const stageOneCandidate = prequalifiedByTicker.get(ticker) as any;
           const name = matchedProfile?.name || (ticker.includes(".") ? ticker.split(".")[0] : ticker) + " Ltd.";
-          const sector = getSectorByTicker(ticker);
+          const sector = normalizeReadableSector((matchedProfile as any)?.industry || matchedProfile?.sector || getSectorByTicker(ticker));
 
           const fetchStartedAt = nowMs();
           const history = await fetchLiveChart(ticker);
@@ -3420,12 +3509,14 @@ app.get("/api/momentum-stocks", async (req, res) => {
             emaStackBullish,
             ema20: parseFloat(ema20.toFixed(2)),
             ema50: parseFloat(ema50.toFixed(2)),
+            ema200: parseFloat(ema200.toFixed(2)),
             ema20Distance: parseFloat(ema20Distance.toFixed(2)),
             priceAboveEma20Pct: parseFloat(priceAboveEma20Pct.toFixed(2)),
             distanceFrom52WeekHighPct: parseFloat(distanceFrom52WeekHighPct.toFixed(2)),
             near52WeekHigh,
             fiftyTwoWeekHigh,
             previousClose: prev.close,
+            high20Day: parseFloat(max20D.toFixed(2)),
             prev20DH: parseFloat(max20D.toFixed(2)),
             prev50DH: parseFloat(max50D.toFixed(2)),
             prev52WH: parseFloat(max52W.toFixed(2)),
@@ -3499,6 +3590,7 @@ app.get("/api/momentum-stocks", async (req, res) => {
         } catch (err) {
           liveDataFailed++;
           exclusions.dataQuality++;
+          exclusions.totalCount++;
           failedLiveTickers.push(ticker);
           profile.status = "failed";
           profile.rejectReason = profile.rejectReason || (err as Error).message;
@@ -3679,10 +3771,12 @@ app.get("/api/momentum-stocks", async (req, res) => {
 
       if (item.dataCompletenessScore < MIN_DATA_COMPLETENESS) {
         exclusions.dataQuality++;
+        exclusions.totalCount++;
         return false;
       }
       if (!controlledVolatility || !buyableEntry) {
         exclusions.volatility++;
+        exclusions.totalCount++;
         return false;
       }
       const momentumQualified = item.finalScore >= 65 &&
@@ -3694,6 +3788,7 @@ app.get("/api/momentum-stocks", async (req, res) => {
         macdPositive;
       if (!momentumQualified) {
         exclusions.momentum++;
+        exclusions.totalCount++;
       }
       return momentumQualified;
     });
@@ -3740,8 +3835,22 @@ app.get("/api/momentum-stocks", async (req, res) => {
     }
     smartMovers.sort((a, b) => b.deliveryPercentage - a.deliveryPercentage);
 
+    const liveScannerTables = buildLiveScannerTables(rankedResults);
+
     // Scopes for Custom Categories
-    const highestConviction = [...finalRanked].sort((a, b) => b.momentumScore - a.momentumScore).slice(0, 6);
+    const highestConviction = [...rankedResults]
+      .filter(stock =>
+        (stock.volumeRatio || 0) >= 3.0 &&
+        (stock.changePercent || 0) >= 2.0 &&
+        (stock.deliveryPercentage || 0) >= 65 &&
+        (stock.finalScore || 0) >= 80 &&
+        stock.ema20 > stock.ema50 &&
+        stock.ema50 > stock.ema200 &&
+        (stock.greenSignalScore || 0) >= 65
+      )
+      .sort((a, b) => (b.greenSignalScore || 0) - (a.greenSignalScore || 0))
+      .slice(0, 3)
+      .map(stock => ({ ...stock, scannerLabel: "HIGHEST CONVICTION" }));
     const volumeExplosion = [...finalRanked].sort((a, b) => b.volumeRatio - a.volumeRatio).slice(0, 6);
     let freshBreakouts = finalRanked.filter(s => s.isBreakout);
     if (freshBreakouts.length < 6) {
@@ -3948,7 +4057,7 @@ app.get("/api/momentum-stocks", async (req, res) => {
         lastScanTimestamp: new Date().toISOString()
       },
       top5: top5Highlights,
-      tables: stageOneTables,
+      tables: liveScannerTables,
       results: finalRanked,
       nearQualification,
       sectors: sectorsArray,
