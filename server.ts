@@ -32,6 +32,17 @@ const MIN_DISCOVERY_ADTV_CR = 0;
 const MIN_DISCOVERY_AVG_VOLUME = 0;
 const MIN_DISCOVERY_PRICE = 10;
 const MIN_DISCOVERY_MARKET_CAP_CR = 300;
+const SECTOR_RELATIVE_STRENGTH_REPRESENTATIVES: Record<string, string[]> = {
+  "Banking & Finance": ["HDFCBANK", "ICICIBANK", "SBIN", "KOTAKBANK", "AXISBANK", "BANDHANBNK", "FEDERALBNK", "AUBANK"],
+  "Pharma & Healthcare": ["SUNPHARMA", "DRREDDY", "CIPLA", "DIVISLAB", "AUROPHARMA", "ALKEM", "TORNTPHARM", "LUPIN"],
+  "Auto & EV": ["MARUTI", "TATAMOTORS", "M&M", "BAJAJ-AUTO", "HEROMOTOCO", "TVSMOTOR", "EICHERMOT", "OLECTRA"],
+  "Defense & PSU": ["HAL", "BEL", "GRSE", "COCHINSHIP", "MAZAGON", "BHEL", "NTPC", "POWERGRID"],
+  "FMCG & Consumer": ["HINDUNILVR", "ITC", "NESTLEIND", "BRITANNIA", "DABUR", "MARICO", "GODREJCP", "EMAMILTD"],
+  "Realty & Infrastructure": ["DLF", "GODREJPROP", "OBEROIRLTY", "PRESTIGE", "PHOENIXLTD", "LT", "KEC", "KALPATPOWR"],
+  "Capital Goods & Manufacturing": ["ABB", "SIEMENS", "HAVELLS", "VOLTAS", "CUMMINSIND", "THERMAX", "BHARATFORG", "TIINDIA"],
+  "IT & Technology": ["TCS", "INFY", "HCLTECH", "WIPRO", "TECHM", "LTIM", "PERSISTENT", "COFORGE"]
+};
+const SECTOR_RELATIVE_STRENGTH_TICKERS = Object.values(SECTOR_RELATIVE_STRENGTH_REPRESENTATIVES).flat();
 
 function ensurePortAvailable(port: number): Promise<boolean> {
   return new Promise(resolve => {
@@ -2389,24 +2400,36 @@ function checkRangeBounce(history: any[]): boolean {
   return Number.isFinite(support) && last.close <= support * 1.002 && last.close > last.open && last.close > prev.close;
 }
 
+function getRepresentativeSectorByTicker(ticker: string): string | null {
+  const normalizedTicker = normalizeIndianTicker(ticker);
+  for (const [sector, symbols] of Object.entries(SECTOR_RELATIVE_STRENGTH_REPRESENTATIVES)) {
+    if (symbols.some(symbol => normalizeIndianTicker(symbol) === normalizedTicker)) {
+      return sector;
+    }
+  }
+  return null;
+}
+
 // Sector-by-Ticker smart classifier
 function getSectorByTicker(ticker: string): string {
   const t = ticker.trim().toUpperCase();
+  const representativeSector = getRepresentativeSectorByTicker(t);
+  if (representativeSector) return representativeSector;
   if (STOCK_NAMES[t]) return STOCK_NAMES[t].sector;
   const match = SEARCHABLE_STOCKS.find(s => s.ticker === t);
   if (match) return match.sector;
 
   if (t.includes("CHEM")) return "Chemicals";
-  if (t.includes("BANK") || t.includes("BNK") || t.includes("FIN") || t.includes("MUTHOOT") || t.includes("INSUR") || t.includes("RECLTD") || t.includes("PFC") || t.includes("FINANCE")) return "Financial Services & Banking";
+  if (t.includes("BANK") || t.includes("BNK") || t.includes("FIN") || t.includes("MUTHOOT") || t.includes("INSUR") || t.includes("RECLTD") || t.includes("PFC") || t.includes("FINANCE")) return "Banking & Finance";
   if (t.includes("STEEL") || t.includes("COPPER") || t.includes("ALUM") || t.includes("SAIL") || t.includes("HINDALCO") || t.includes("JSW") || t.includes("METAL")) return "Metals & Mining";
   if (t.includes("POWER") || t.includes("ENERGY") || t.includes("RENEW") || t.includes("SUZLON") || t.includes("NHPC") || t.includes("SJVN") || t.includes("COAL") || t.includes("OIL") || t.includes("ONGC") || t.includes("GAS") || t.includes("BPCL") || t.includes("IOC") || t.includes("IREDA") || t.includes("RENEWABLE")) return "Power & Renewable Energy";
-  if (t.includes("INFRA") || t.includes("BUILD") || t.includes("NBCC") || t.includes("CONSTR") || t.includes("DLF") || t.includes("OBEROI") || t.includes("REALTY") || t.includes("RESTAURANT") || t.includes("HOTEL")) return "Infrastructure & Real Estate";
-  if (t.includes("PHARMA") || t.includes("BIOCON") || t.includes("REDDY") || t.includes("CIPLA") || t.includes("LAB") || t.includes("HEALTH") || t.includes("MED")) return "Healthcare & Pharma";
-  if (t.includes("TECH") || t.includes("TCS") || t.includes("WIPRO") || t.includes("INFY") || t.includes("SOFT") || t.includes("TELE") || t.includes("COMM") || t.includes("SYSTEM") || t.includes("COFORGE") || t.includes("LTIM")) return "Technology & Telecom";
-  if (t.includes("MOTOR") || t.includes("AUTO") || t.includes("LEY") || t.includes("TYRE")) return "Automotive";
+  if (t.includes("INFRA") || t.includes("BUILD") || t.includes("NBCC") || t.includes("CONSTR") || t.includes("DLF") || t.includes("OBEROI") || t.includes("REALTY") || t.includes("RESTAURANT") || t.includes("HOTEL")) return "Realty & Infrastructure";
+  if (t.includes("PHARMA") || t.includes("BIOCON") || t.includes("REDDY") || t.includes("CIPLA") || t.includes("LAB") || t.includes("HEALTH") || t.includes("MED")) return "Pharma & Healthcare";
+  if (t.includes("TECH") || t.includes("TCS") || t.includes("WIPRO") || t.includes("INFY") || t.includes("SOFT") || t.includes("TELE") || t.includes("COMM") || t.includes("SYSTEM") || t.includes("COFORGE") || t.includes("LTIM")) return "IT & Technology";
+  if (t.includes("MOTOR") || t.includes("AUTO") || t.includes("LEY") || t.includes("TYRE")) return "Auto & EV";
   if (t.includes("RVNL") || t.includes("IRFC") || t.includes("IRCON") || t.includes("RAIL") || t.includes("RITES")) return "Railways & Logistics";
-  if (t.includes("BEL") || t.includes("HAL") || t.includes("DEFENCE") || t.includes("SHIP") || t.includes("COCHIN")) return "Defense & Aerospace";
-  if (t.includes("CONSUM") || t.includes("FOOD") || t.includes("ITC") || t.includes("AMUL") || t.includes("RETAIL") || t.includes("MCDOWELL") || t.includes("ZOMATO") || t.includes("NYKAA") || t.includes("APPR") || t.includes("HALDER")) return "Consumer Goods & Retail";
+  if (t.includes("BEL") || t.includes("HAL") || t.includes("DEFENCE") || t.includes("SHIP") || t.includes("COCHIN")) return "Defense & PSU";
+  if (t.includes("CONSUM") || t.includes("FOOD") || t.includes("ITC") || t.includes("AMUL") || t.includes("RETAIL") || t.includes("MCDOWELL") || t.includes("ZOMATO") || t.includes("NYKAA") || t.includes("APPR") || t.includes("HALDER")) return "FMCG & Consumer";
   
   return "General & Diversified";
 }
@@ -2414,6 +2437,7 @@ function getSectorByTicker(ticker: string): string {
 function normalizeReadableSector(industryOrSector?: string | null): string {
   const value = String(industryOrSector || "").trim();
   if (!value) return "General & Diversified";
+  const normalizedValue = value.replace(/[—–]/g, "-");
   const sectorMap: Record<string, string> = {
     "Software—Application": "Technology",
     "Software-Application": "Technology",
@@ -2424,7 +2448,7 @@ function normalizeReadableSector(industryOrSector?: string | null): string {
     "Discount Stores": "Consumer Retail",
     "Electric Utilities": "Power & Energy"
   };
-  return sectorMap[value] || value;
+  return sectorMap[value] || sectorMap[normalizedValue] || value;
 }
 
 function isWithinThirtyMinutesOfMarketClose() {
@@ -2682,7 +2706,8 @@ app.get("/api/momentum-stocks", async (req, res) => {
       ...SEARCHABLE_STOCKS
         .filter(stock => stock.market === "IN")
         .map(stock => stock.ticker),
-      ...Object.keys(STOCK_NAMES)
+      ...Object.keys(STOCK_NAMES),
+      ...SECTOR_RELATIVE_STRENGTH_TICKERS
     ].map(normalizeIndianTicker)));
 
     const userUniverse = String(req.query.userTickers || "")
@@ -3046,7 +3071,7 @@ app.get("/api/momentum-stocks", async (req, res) => {
           const matchedProfile = SEARCHABLE_STOCKS.find(s => s.ticker === ticker) || STOCK_NAMES[ticker];
           const stageOneCandidate = prequalifiedByTicker.get(ticker) as any;
           const name = matchedProfile?.name || (ticker.includes(".") ? ticker.split(".")[0] : ticker) + " Ltd.";
-          const sector = normalizeReadableSector((matchedProfile as any)?.industry || matchedProfile?.sector || getSectorByTicker(ticker));
+          const sector = normalizeReadableSector(getRepresentativeSectorByTicker(ticker) || (matchedProfile as any)?.industry || matchedProfile?.sector || getSectorByTicker(ticker));
 
           const fetchStartedAt = nowMs();
           const history = await fetchLiveChart(ticker);
