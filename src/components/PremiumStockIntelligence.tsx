@@ -86,6 +86,8 @@ type CompactPickRow = {
   adx?: number;
   plusDI?: number;
   minusDI?: number;
+  rsi?: number;
+  aboveVWAP?: boolean;
   aboveEMA20?: boolean;
   weeklyRvol?: number;
   weeklyClv?: number;
@@ -97,6 +99,13 @@ type CompactPickRow = {
   deliveryShare?: number;
   signalBar?: number;
   signalBarLabel?: string;
+  greenSignalScore?: number;
+  greenSignalLevel?: string;
+  greenSignalReasons?: string[];
+  candlestickPattern?: string;
+  patternStrength?: string;
+  prevDirection?: string;
+  stopLoss?: number;
   canslimTag?: string;
   breakoutStage: "PRE-BREAKOUT" | "BREAKOUT" | "POST-BREAKOUT";
   volumeConfirmed: boolean;
@@ -169,6 +178,14 @@ interface ScannedStock {
   greenSignalScore?: number;
   greenSignalLevel?: string;
   greenSignalReasons?: string[];
+  candlestickPattern?: string;
+  patternStrength?: string;
+  prevDirection?: string;
+  vwap?: number;
+  currentCandlestickPattern?: string;
+  previousCandlestickPattern?: string;
+  bullishCandlestickPattern?: boolean;
+  aboveVWAP?: boolean;
 }
 
 type TableCandidate = Partial<ScannedStock> & {
@@ -679,6 +696,78 @@ function getEntryQualityClasses(entry?: string) {
   return "bg-amber-300 text-black";
 }
 
+const BULLISH_CANDLE_PATTERNS = [
+  "Morning Star",
+  "Morning Doji Star",
+  "Three White Soldiers",
+  "Bullish Engulfing",
+  "Hammer",
+  "Inverted Hammer",
+  "Piercing Line",
+  "Three Inside Up",
+  "Three Outside Up",
+  "Bullish Harami",
+  "Dragonfly Doji",
+  "Tweezer Bottom"
+];
+const BEARISH_CANDLE_PATTERNS = [
+  "Shooting Star",
+  "Bearish Engulfing",
+  "Evening Star",
+  "Evening Doji Star",
+  "Three Black Crows",
+  "Bearish Harami",
+  "Dark Cloud Cover",
+  "Tweezer Top"
+];
+const NEUTRAL_CANDLE_PATTERNS = ["Doji", "Long-Legged Doji", "Gravestone Doji", "Spinning Top"];
+
+function normalizePatternName(pattern?: string | null) {
+  const clean = String(pattern || "").trim();
+  if (!clean || clean.toLowerCase() === "none" || clean.toLowerCase() === "n/a") return "None Found";
+  return clean;
+}
+
+function getPatternStrength(pattern?: string | null) {
+  const clean = normalizePatternName(pattern);
+  if (clean === "Three White Soldiers") return "High Confidence Bullish Continuation";
+  if (["Morning Star", "Morning Doji Star", "Bullish Engulfing", "Piercing Line", "Three Inside Up", "Three Outside Up"].includes(clean)) {
+    return "Strong Bullish Reversal";
+  }
+  if (["Hammer", "Inverted Hammer", "Dragonfly Doji", "Tweezer Bottom", "Bullish Harami"].includes(clean)) {
+    return "Bullish Reversal Watch";
+  }
+  if (BULLISH_CANDLE_PATTERNS.includes(clean)) return "Bullish Pattern Confirmed";
+  if (BEARISH_CANDLE_PATTERNS.includes(clean)) return "Potential Reversal Warning";
+  if (NEUTRAL_CANDLE_PATTERNS.includes(clean)) return "Neutral Indecision Pattern";
+  return "No significant candlestick pattern detected";
+}
+
+function getPreviousDirection(pattern?: string | null) {
+  const clean = String(pattern || "").toLowerCase();
+  if (clean.includes("bull")) return "Bullish";
+  if (clean.includes("bear")) return "Bearish";
+  return "Neutral";
+}
+
+function getRsiState(rsi?: number) {
+  if (rsi === undefined || Number.isNaN(rsi)) return "Unavailable";
+  if (rsi > 72) return "Overbought";
+  if (rsi >= 45) return "Momentum";
+  return "Weak";
+}
+
+function getAdxState(adx?: number) {
+  if (adx === undefined || Number.isNaN(adx)) return "Unavailable";
+  return adx >= 25 ? "Trending" : "Weak Trend";
+}
+
+function getGreenSignalColor(score?: number) {
+  if ((score ?? 0) >= 70) return "bg-emerald-400";
+  if ((score ?? 0) >= 50) return "bg-amber-300";
+  return "bg-gray-500";
+}
+
 function getSmartRefreshMs() {
   const now = new Date();
   const minutes = now.getHours() * 60 + now.getMinutes();
@@ -1046,9 +1135,12 @@ function normalizeScannerToPick(stock: ScannedStock): CompactPickRow {
     target: target ?? fallbackTarget,
     rr: stock.riskRewardRatio ?? fallbackRr,
     sugBuy: stock.suggestedBuyPrice ?? entry,
+    stopLoss: stock.stopLoss ?? fallbackStop,
     adx: hasAdx ? stock.adx?.adx : undefined,
     plusDI: hasAdx ? stock.adx?.plusDI : undefined,
     minusDI: hasAdx ? stock.adx?.minusDI : undefined,
+    rsi: stock.rsi,
+    aboveVWAP: stock.aboveVWAP ?? (stock.vwap ? stock.currentPrice > stock.vwap : undefined),
     aboveEMA20: stock.aboveEMA20,
     weeklyRvol: stock.weeklyRvol,
     weeklyClv: stock.weeklyClv,
@@ -1060,6 +1152,12 @@ function normalizeScannerToPick(stock: ScannedStock): CompactPickRow {
     deliveryShare: stock.deliveryPercentage,
     signalBar: stock.signalBar,
     signalBarLabel: stock.signalBarLabel,
+    greenSignalScore: stock.greenSignalScore,
+    greenSignalLevel: stock.greenSignalLevel,
+    greenSignalReasons: stock.greenSignalReasons,
+    candlestickPattern: normalizePatternName(stock.candlestickPattern || stock.currentCandlestickPattern),
+    patternStrength: stock.patternStrength || getPatternStrength(stock.candlestickPattern || stock.currentCandlestickPattern),
+    prevDirection: stock.prevDirection || getPreviousDirection(stock.previousCandlestickPattern),
     canslimTag: stock.breakoutType && stock.breakoutType !== "None" ? stock.breakoutType : stock.accumRating,
     breakoutStage: stock.isBreakout ? "BREAKOUT" : stock.near52WeekHigh ? "PRE-BREAKOUT" : "POST-BREAKOUT",
     volumeConfirmed: stock.volumeRatio >= 1.5,
@@ -2531,13 +2629,59 @@ export default function PremiumStockIntelligence({
                     </div>
                   </div>
 
+                  <div className="mt-4 rounded-2xl border border-white/10 bg-white/[0.04] p-3">
+                    <div className="mb-2 flex items-center justify-between gap-3">
+                      <span className="text-[10px] font-black uppercase tracking-widest text-slate-500">Green Signal Score</span>
+                      <strong className="text-xs font-black text-white">{selectedTopPickRow.greenSignalLevel || "GREEN SIGNAL"} / {Math.round(selectedTopPickRow.greenSignalScore ?? 0)}/100</strong>
+                    </div>
+                    <div className="h-2 rounded-full bg-gray-800">
+                      <div className={`h-2 rounded-full ${getGreenSignalColor(selectedTopPickRow.greenSignalScore)}`} style={{ width: `${Math.min(selectedTopPickRow.greenSignalScore ?? 0, 100)}%` }} />
+                    </div>
+                    {(selectedTopPickRow.greenSignalReasons?.length ?? 0) > 0 && (
+                      <div className="mt-2 flex flex-wrap gap-1">
+                        {selectedTopPickRow.greenSignalReasons?.slice(0, 4).map((reason, index) => (
+                          <span key={`${reason}-${index}`} className={`rounded-lg border px-2 py-1 text-[9px] font-black ${reason.startsWith("✓") ? "border-emerald-400/20 text-emerald-300" : "border-white/10 text-slate-500"}`}>
+                            {reason}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="mt-4 grid grid-cols-3 gap-2 text-xs">
+                    <div className="rounded-xl bg-white/[0.04] p-3"><span className="block text-slate-500">Entry</span><strong className="text-[#00B7FF]">{formatPrice(selectedTopPickRow.entry ?? selectedTopPickRow.price)}</strong></div>
+                    <div className="rounded-xl bg-red-400/[0.08] p-3"><span className="block text-red-200">Stop Loss</span><strong className="text-red-300">{formatPrice(selectedTopPickRow.stopLoss ?? selectedTopPickRow.price)}</strong></div>
+                    <div className="rounded-xl bg-white/[0.04] p-3"><span className="block text-slate-500">Target</span><strong className="text-emerald-300">{formatPrice(selectedTopPickRow.target ?? selectedTopPickRow.price)}</strong></div>
+                  </div>
+
+                  <div className="mt-4 rounded-2xl border border-white/10 bg-white/[0.035] p-3">
+                    <div className="flex items-start justify-between gap-3">
+                      <div>
+                        <p className="text-[10px] font-black uppercase tracking-widest text-slate-500">Candlestick Pattern</p>
+                        <h4 className="mt-1 text-base font-black text-white">🕯️ {normalizePatternName(selectedTopPickRow.candlestickPattern)}</h4>
+                        <p className="text-xs text-slate-400">{selectedTopPickRow.patternStrength || getPatternStrength(selectedTopPickRow.candlestickPattern)}</p>
+                      </div>
+                      <span className="rounded-xl border border-cyan-400/20 px-2 py-1 text-[10px] font-black text-cyan-300">
+                        {selectedTopPickRow.prevDirection || "Neutral"}
+                      </span>
+                    </div>
+                    <div className="mt-3 grid grid-cols-2 gap-2 text-[11px]">
+                      <div className="rounded-xl bg-white/[0.04] p-2"><span className="block text-slate-500">Pattern Strength</span><strong className="text-slate-200">{selectedTopPickRow.patternStrength || getPatternStrength(selectedTopPickRow.candlestickPattern)}</strong></div>
+                      <div className="rounded-xl bg-white/[0.04] p-2"><span className="block text-slate-500">Previous Candle Direction</span><strong className="text-slate-200">{selectedTopPickRow.prevDirection || "Neutral"}</strong></div>
+                    </div>
+                  </div>
+
+                  <div className="mt-4 grid grid-cols-3 gap-2 text-xs">
+                    <div className="rounded-xl bg-white/[0.04] p-3"><span className="block text-slate-500">ADX</span><strong className="text-white">{selectedTopPickRow.adx?.toFixed(1) || "--"}</strong><span className="block text-[10px] text-cyan-300">{getAdxState(selectedTopPickRow.adx)}</span></div>
+                    <div className="rounded-xl bg-white/[0.04] p-3"><span className="block text-slate-500">RSI</span><strong className="text-white">{selectedTopPickRow.rsi?.toFixed(1) || "--"}</strong><span className="block text-[10px] text-cyan-300">{getRsiState(selectedTopPickRow.rsi)}</span></div>
+                    <div className="rounded-xl bg-white/[0.04] p-3"><span className="block text-slate-500">VWAP</span><strong className={selectedTopPickRow.aboveVWAP ? "text-emerald-300" : "text-red-300"}>{selectedTopPickRow.aboveVWAP ? "ABOVE" : "BELOW"}</strong><span className="block text-[10px] text-slate-400">{selectedTopPickRow.aboveVWAP ? "Bullish" : "Bearish"}</span></div>
+                  </div>
+
                   <div className="mt-4 grid grid-cols-2 gap-2 text-xs">
                     <div className="rounded-xl bg-white/[0.04] p-3"><span className="block text-slate-500">RVOL</span><strong className="text-white">{selectedTopPickRow.rvol.toFixed(2)}x</strong></div>
                     <div className="rounded-xl bg-white/[0.04] p-3"><span className="block text-slate-500">Delivery</span><strong className="text-white">{(selectedTopPickRow.delivery ?? 0).toFixed(1)}%</strong></div>
                     <div className="rounded-xl bg-white/[0.04] p-3"><span className="block text-slate-500">CLV</span><strong className="text-white">{(selectedTopPickRow.clv ?? 0).toFixed(2)}</strong></div>
                     <div className="rounded-xl bg-white/[0.04] p-3"><span className="block text-slate-500">R:R</span><strong className="text-white">{(selectedTopPickRow.rr ?? 0).toFixed(1)}:1</strong></div>
-                    <div className="rounded-xl bg-white/[0.04] p-3"><span className="block text-slate-500">Entry</span><strong className="text-[#00B7FF]">{formatPrice(selectedTopPickRow.entry ?? selectedTopPickRow.price)}</strong></div>
-                    <div className="rounded-xl bg-white/[0.04] p-3"><span className="block text-slate-500">Target</span><strong className="text-emerald-300">{formatPrice(selectedTopPickRow.target ?? selectedTopPickRow.price)}</strong></div>
                   </div>
 
                   <div className="mt-4 rounded-2xl border border-white/10 bg-white/[0.035] p-3">
@@ -2960,6 +3104,32 @@ export default function PremiumStockIntelligence({
                   <button onClick={() => onOpenPaperBuy(dashboardFocusPick.ticker, dashboardFocusStock?.currentPrice || dashboardFocusPick.currentPrice)} className="mt-3 flex w-full items-center justify-center gap-2 rounded-2xl bg-emerald-500 py-3 text-sm font-black text-black">
                     <Zap size={16} /> Execute Paper Buy
                   </button>
+                </div>
+
+                <div className="rounded-[28px] border border-white/10 bg-[#0A1728]/80 p-4">
+                  <div className="mb-3 flex items-center justify-between gap-3">
+                    <h3 className="text-sm font-black text-white">Green Signal</h3>
+                    <span className="rounded-xl border border-emerald-400/20 px-2 py-1 text-[10px] font-black text-emerald-300">
+                      {dashboardFocusPick.greenSignalLevel || "GREEN SIGNAL"} · {Math.round(dashboardFocusPick.greenSignalScore ?? dashboardFocusScore)}/100
+                    </span>
+                  </div>
+                  <div className="h-2 rounded-full bg-gray-800">
+                    <div className={`h-2 rounded-full ${getGreenSignalColor(dashboardFocusPick.greenSignalScore ?? dashboardFocusScore)}`} style={{ width: `${Math.min(dashboardFocusPick.greenSignalScore ?? dashboardFocusScore, 100)}%` }} />
+                  </div>
+                  <div className="mt-3 grid grid-cols-3 gap-2 text-xs">
+                    <div className="rounded-xl bg-white/[0.04] p-2"><span className="block text-slate-500">ADX</span><strong>{dashboardFocusPick.adx?.adx?.toFixed(1) || "--"}</strong><span className="block text-[10px] text-cyan-300">{getAdxState(dashboardFocusPick.adx?.adx)}</span></div>
+                    <div className="rounded-xl bg-white/[0.04] p-2"><span className="block text-slate-500">RSI</span><strong>{dashboardFocusPick.rsi?.toFixed(1) || dashboardFocusStock?.rsi?.toFixed(1) || "--"}</strong><span className="block text-[10px] text-cyan-300">{getRsiState(dashboardFocusPick.rsi ?? dashboardFocusStock?.rsi)}</span></div>
+                    <div className="rounded-xl bg-white/[0.04] p-2"><span className="block text-slate-500">VWAP</span><strong className={dashboardFocusPick.aboveVWAP ? "text-emerald-300" : "text-red-300"}>{dashboardFocusPick.aboveVWAP ? "ABOVE" : "BELOW"}</strong><span className="block text-[10px] text-slate-400">{dashboardFocusPick.aboveVWAP ? "Bullish" : "Bearish"}</span></div>
+                  </div>
+                  <div className="mt-3 rounded-2xl border border-white/10 bg-white/[0.035] p-3">
+                    <p className="text-[10px] font-black uppercase tracking-widest text-slate-500">Candlestick Pattern</p>
+                    <h4 className="mt-1 text-base font-black text-white">🕯️ {normalizePatternName(dashboardFocusPick.candlestickPattern || dashboardFocusPick.currentCandlestickPattern)}</h4>
+                    <p className="text-xs text-slate-400">{dashboardFocusPick.patternStrength || getPatternStrength(dashboardFocusPick.candlestickPattern || dashboardFocusPick.currentCandlestickPattern)}</p>
+                    <div className="mt-2 flex items-center justify-between rounded-xl bg-white/[0.04] px-3 py-2 text-xs">
+                      <span className="text-slate-500">Previous Candle Direction</span>
+                      <strong>{dashboardFocusPick.prevDirection || getPreviousDirection(dashboardFocusPick.previousCandlestickPattern)}</strong>
+                    </div>
+                  </div>
                 </div>
 
                 <div className="rounded-[28px] border border-white/10 bg-[#0A1728]/80 p-5">
