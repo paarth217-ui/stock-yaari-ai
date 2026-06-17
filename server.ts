@@ -2557,6 +2557,26 @@ function buildLiveScannerTables(stocks: any[]) {
     return picked;
   };
   const nearClose = isWithinThirtyMinutesOfMarketClose();
+  const withIntradayBreakoutBoost = (stock: any) => {
+    const breakoutConfirmed =
+      Number.isFinite(stock.high5Day) &&
+      Number.isFinite(stock.high120Day) &&
+      Number.isFinite(stock.smaVolume5) &&
+      stock.high120Day > 0 &&
+      stock.high5Day > stock.high120Day * 1.05 &&
+      (stock.volume || 0) > stock.smaVolume5 &&
+      (stock.changePercent || 0) > 0;
+
+    if (!breakoutConfirmed) return stock;
+    const reasons = Array.isArray(stock.greenSignalReasons) ? stock.greenSignalReasons : [];
+    const breakoutReason = "✓ Short-term breakout: 5D high broke 120D resistance";
+    return {
+      ...stock,
+      finalScore: Math.min(100, (stock.finalScore || 0) + 10),
+      greenSignalReasons: reasons.includes(breakoutReason) ? reasons : [...reasons, breakoutReason],
+      signalBarLabel: "BREAKOUT CONFIRMED"
+    };
+  };
   const intraday = stocks
     .filter(stock =>
       (stock.volumeRatio || 0) >= 2.0 &&
@@ -2564,7 +2584,8 @@ function buildLiveScannerTables(stocks: any[]) {
       stock.currentPrice > stock.ema20 &&
       !nearClose
     )
-    .sort((a, b) => (b.volumeRatio || 0) - (a.volumeRatio || 0));
+    .map(withIntradayBreakoutBoost)
+    .sort((a, b) => ((b.finalScore || 0) - (a.finalScore || 0)) || ((b.volumeRatio || 0) - (a.volumeRatio || 0)));
   const weekly = stocks
     .filter(stock =>
       (stock.volumeRatio || 0) >= 1.2 &&
@@ -2594,7 +2615,7 @@ function buildLiveScannerTables(stocks: any[]) {
   return {
     intradayMomentum: pickExclusive(intraday, 10, "INTRADAY", stock => ({
       signalBar: pct(((stock.volumeRatio || 0) / 5) * 100),
-      signalBarLabel: "RVOL STRENGTH"
+      signalBarLabel: stock.signalBarLabel || "RVOL STRENGTH"
     })),
     weeklySwing: pickExclusive(weekly, 10, "SWING", stock => ({
       signalBar: pct((stock.expectedSwingGain || 0) * 3),
@@ -3320,6 +3341,13 @@ app.get("/api/momentum-stocks", async (req, res) => {
 
           // Priority 5: Close above breakout levels AND volume ratio > 1.5 confirming breakout quality
           const previousBars = history.slice(0, -1);
+          const last5Bars = history.slice(-5);
+          const last120Bars = history.slice(-120);
+          const high5Day = last5Bars.length > 0 ? Math.max(...last5Bars.map(candle => candle.close || 0)) : currentPrice;
+          const high120Day = last120Bars.length > 0 ? Math.max(...last120Bars.map(candle => candle.close || 0)) : fiftyTwoWeekHigh;
+          const smaVolume5 = last5Bars.length > 0
+            ? last5Bars.reduce((sum, candle) => sum + (candle.volume || 0), 0) / last5Bars.length
+            : avgVolume20;
           const previous20Bars = previousBars.length > 20 ? previousBars.slice(-20) : previousBars;
           const max20D = Math.max(...previous20Bars.map(candle => candle.high));
           const min20D = Math.min(...previous20Bars.map(candle => candle.low));
@@ -3640,6 +3668,10 @@ app.get("/api/momentum-stocks", async (req, res) => {
             near52WeekHigh,
             fiftyTwoWeekHigh,
             previousClose: prev.close,
+            volume: latest.volume,
+            smaVolume5: Math.round(smaVolume5),
+            high5Day: parseFloat(high5Day.toFixed(2)),
+            high120Day: parseFloat(high120Day.toFixed(2)),
             high20Day: parseFloat(max20D.toFixed(2)),
             low20Day: parseFloat(min20D.toFixed(2)),
             prev20DH: parseFloat(max20D.toFixed(2)),
