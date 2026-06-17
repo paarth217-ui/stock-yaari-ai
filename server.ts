@@ -2636,13 +2636,48 @@ function buildLiveScannerTables(stocks: any[]) {
       (stock.volumeRatio || 0) >= 1.0
     )
     .sort((a, b) => (b.deliveryPercentage || 0) - (a.deliveryPercentage || 0));
+  const withEmergingBreakoutGate = (stock: any) => {
+    const close = Number(stock.close ?? stock.currentPrice ?? 0);
+    const high200Day = Number(stock.high200Day ?? 0);
+    const high30Day = Number(stock.high30Day ?? 0);
+    const highBefore30Days = Number(stock.highBefore30Days ?? 0);
+    const smaVolume50 = Number(stock.smaVolume50 ?? 0);
+    const rvol = Number(stock.rvol ?? stock.volumeRatio ?? 0);
+    const tier = String(stock.tier || stock.qualificationTier || "").replace(/^Tier\s+/i, "");
+    const near200DayHigh = high200Day > 0 && close * 1.05 >= high200Day;
+    const isConsolidating = high30Day > 0 && highBefore30Days > 0 && high30Day <= highBefore30Days;
+    const volumeBuilding = smaVolume50 > 0 && (stock.volume || 0) > smaVolume50;
+    const minPrice = close >= 90;
+    const rvolQualified = rvol >= 1.3;
+    const tierQualified = ["A", "B", "C"].includes(tier);
+    const potentialBreakout =
+      near200DayHigh &&
+      isConsolidating &&
+      volumeBuilding &&
+      minPrice &&
+      rvolQualified &&
+      tierQualified;
+    const reasons = Array.isArray(stock.greenSignalReasons) ? [...stock.greenSignalReasons] : [];
+
+    if (near200DayHigh) reasons.push("✓ Within 5% of 200-day resistance");
+    else reasons.push("✗ Not near 200-day high yet");
+    if (isConsolidating) reasons.push("✓ Consolidating — tight range last 30 days");
+    else reasons.push("✗ Not consolidating — already extended");
+    if (volumeBuilding) reasons.push("✓ Volume building above 50-day average");
+    else reasons.push("✗ Volume below 50-day average");
+    if (rvolQualified) reasons.push(`✓ RVOL confirmed: ${rvol.toFixed(2)}x today`);
+
+    return {
+      ...stock,
+      greenSignalReasons: reasons,
+      potentialBreakout,
+      emergingBreakoutReadiness: high200Day > 0 ? close / high200Day : 0
+    };
+  };
   const emerging = stocks
-    .filter(stock =>
-      stock.currentPrice >= (stock.high20Day || stock.prev20DH || 0) * 0.97 &&
-      (stock.volumeRatio || 0) >= 1.3 &&
-      (stock.changePercent || 0) >= 0.5
-    )
-    .sort((a, b) => (b.finalScore || 0) - (a.finalScore || 0));
+    .map(withEmergingBreakoutGate)
+    .filter(stock => stock.potentialBreakout === true)
+    .sort((a, b) => (b.emergingBreakoutReadiness || 0) - (a.emergingBreakoutReadiness || 0));
 
   return {
     intradayMomentum: pickExclusive(intraday, 10, "INTRADAY", stock => ({
@@ -3375,10 +3410,20 @@ app.get("/api/momentum-stocks", async (req, res) => {
           const previousBars = history.slice(0, -1);
           const last5Bars = history.slice(-5);
           const last120Bars = history.slice(-120);
+          const last200Bars = history.slice(-200);
+          const last30Bars = history.slice(-30);
+          const highBefore30Bars = history.slice(-38, -30);
+          const last50Bars = history.slice(-50);
           const high5Day = last5Bars.length > 0 ? Math.max(...last5Bars.map(candle => candle.close || 0)) : currentPrice;
           const high120Day = last120Bars.length > 0 ? Math.max(...last120Bars.map(candle => candle.close || 0)) : fiftyTwoWeekHigh;
+          const high200Day = last200Bars.length > 0 ? Math.max(...last200Bars.map(candle => candle.high || 0)) : fiftyTwoWeekHigh;
+          const high30Day = last30Bars.length > 0 ? Math.max(...last30Bars.map(candle => candle.high || 0)) : currentPrice;
+          const highBefore30Days = highBefore30Bars.length > 0 ? Math.max(...highBefore30Bars.map(candle => candle.high || 0)) : high30Day;
           const smaVolume5 = last5Bars.length > 0
             ? last5Bars.reduce((sum, candle) => sum + (candle.volume || 0), 0) / last5Bars.length
+            : avgVolume20;
+          const smaVolume50 = last50Bars.length > 0
+            ? last50Bars.reduce((sum, candle) => sum + (candle.volume || 0), 0) / last50Bars.length
             : avgVolume20;
           const previous20Bars = previousBars.length > 20 ? previousBars.slice(-20) : previousBars;
           const max20D = Math.max(...previous20Bars.map(candle => candle.high));
@@ -3650,6 +3695,7 @@ app.get("/api/momentum-stocks", async (req, res) => {
             catalystNewsReason: catalystSnapshot.catalystNewsReason,
             catalystStatus: catalystSnapshot.catalystStatus,
             volumeRatio: volRatio,
+            rvol: parseFloat(volRatio.toFixed(2)),
             rvolCategory: volRatio >= 4.0 ? "Explosive" : volRatio >= 2.0 ? "Strong" : volRatio >= 1.2 ? "Good" : "Low",
             clv,
             weeklyRvol: parseFloat(weeklyRvol.toFixed(2)),
@@ -3703,8 +3749,12 @@ app.get("/api/momentum-stocks", async (req, res) => {
             previousClose: prev.close,
             volume: latest.volume,
             smaVolume5: Math.round(smaVolume5),
+            smaVolume50: Math.round(smaVolume50),
             high5Day: parseFloat(high5Day.toFixed(2)),
             high120Day: parseFloat(high120Day.toFixed(2)),
+            high200Day: parseFloat(high200Day.toFixed(2)),
+            high30Day: parseFloat(high30Day.toFixed(2)),
+            highBefore30Days: parseFloat(highBefore30Days.toFixed(2)),
             high20Day: parseFloat(max20D.toFixed(2)),
             low20Day: parseFloat(min20D.toFixed(2)),
             prev20DH: parseFloat(max20D.toFixed(2)),
@@ -3950,6 +4000,7 @@ app.get("/api/momentum-stocks", async (req, res) => {
         confidenceScore,
         finalScore,
         qualificationTier,
+        tier: qualificationTier.replace("Tier ", ""),
         combinedRankScore
       };
     });
