@@ -115,6 +115,99 @@ const chatQuickPrompts = [
   "Compare to Nifty"
 ];
 
+type SectorLeaderView = {
+  sector: string;
+  avgChange: number;
+  avgScore: number;
+  count: number;
+  leaders: ScannedStock[];
+};
+
+type TreemapTile = SectorLeaderView & {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  value: number;
+  rank: number;
+};
+
+const getSectorHeatColor = (change: number) => {
+  if (change >= 4) return "bg-emerald-700/95 text-white";
+  if (change >= 2) return "bg-emerald-600/90 text-white";
+  if (change >= 0.5) return "bg-emerald-500/75 text-[#03130b]";
+  if (change > -0.5) return "bg-slate-600/70 text-white";
+  if (change > -2) return "bg-red-500/75 text-white";
+  if (change > -4) return "bg-red-700/85 text-white";
+  return "bg-red-950/95 text-white";
+};
+
+const getSectorMetricValue = (sector: SectorLeaderView, metric: string) => {
+  if (metric === "relativeStrength") return Math.max(1, sector.avgScore);
+  if (metric === "momentumScore") {
+    const leaderScore = sector.leaders.reduce((sum, stock) => sum + (stock.momentumScore || 0), 0);
+    return Math.max(1, leaderScore / Math.max(sector.leaders.length, 1));
+  }
+  if (metric === "volumeExpansion") {
+    const leaderRvol = sector.leaders.reduce((sum, stock) => sum + (stock.volumeRatio || 0), 0);
+    return Math.max(1, (leaderRvol / Math.max(sector.leaders.length, 1)) * 20);
+  }
+  return Math.max(1, Math.abs(sector.avgChange) * 20 + sector.count);
+};
+
+const buildSectorTreemap = (sectors: SectorLeaderView[], metric: string): TreemapTile[] => {
+  const sorted = sectors
+    .map((sector, index) => ({
+      ...sector,
+      value: getSectorMetricValue(sector, metric),
+      rank: index + 1
+    }))
+    .sort((a, b) => (b.avgScore - a.avgScore) || (b.avgChange - a.avgChange));
+
+  const layout = (
+    items: Array<SectorLeaderView & { value: number; rank: number }>,
+    x: number,
+    y: number,
+    width: number,
+    height: number
+  ): TreemapTile[] => {
+    if (items.length === 0) return [];
+    if (items.length === 1) return [{ ...items[0], x, y, width, height }];
+
+    const total = items.reduce((sum, item) => sum + item.value, 0) || 1;
+    let running = 0;
+    let splitIndex = 1;
+    for (let index = 0; index < items.length; index += 1) {
+      running += items[index].value;
+      if (running >= total / 2) {
+        splitIndex = index + 1;
+        break;
+      }
+    }
+
+    const first = items.slice(0, splitIndex);
+    const second = items.slice(splitIndex);
+    const firstTotal = first.reduce((sum, item) => sum + item.value, 0);
+    const ratio = firstTotal / total;
+
+    if (width >= height) {
+      const firstWidth = width * ratio;
+      return [
+        ...layout(first, x, y, firstWidth, height),
+        ...layout(second, x + firstWidth, y, width - firstWidth, height)
+      ];
+    }
+
+    const firstHeight = height * ratio;
+    return [
+      ...layout(first, x, y, width, firstHeight),
+      ...layout(second, x, y + firstHeight, width, height - firstHeight)
+    ];
+  };
+
+  return layout(sorted, 0, 0, 100, 100);
+};
+
 type CompactPickRow = {
   symbol: string;
   company: string;
@@ -1776,6 +1869,9 @@ export default function PremiumStockIntelligence({
   const [activeTopPicksTab, setActiveTopPicksTab] = useState<TopPicksTab>("intraday");
   const [watchlistSortKey, setWatchlistSortKey] = useState<WatchlistSortKey>("ticker");
   const [watchlistSortAsc, setWatchlistSortAsc] = useState(true);
+  const [sectorTimeframe, setSectorTimeframe] = useState("Day");
+  const [sectorMetric, setSectorMetric] = useState("performance");
+  const [sectorSearch, setSectorSearch] = useState("");
   const [openCatalystSymbol, setOpenCatalystSymbol] = useState<string | null>(null);
   const [openDiagnoseSymbol, setOpenDiagnoseSymbol] = useState<string | null>(null);
   const [selectedTopPickSymbol, setSelectedTopPickSymbol] = useState<string | null>(null);
@@ -1935,6 +2031,13 @@ export default function PremiumStockIntelligence({
       };
     });
   }, [scannerData?.sectors, scannerResults]);
+  const visibleSectorLeaders = useMemo(() => {
+    const search = sectorSearch.trim().toLowerCase();
+    return sectorLeaders
+      .filter(sector => !search || sector.sector.toLowerCase().includes(search))
+      .sort((a, b) => (b.avgScore - a.avgScore) || (b.avgChange - a.avgChange));
+  }, [sectorLeaders, sectorSearch]);
+  const sectorTreemapTiles = useMemo(() => buildSectorTreemap(visibleSectorLeaders, sectorMetric), [visibleSectorLeaders, sectorMetric]);
 
   const activeStock = stocks.find(stock => stock.ticker === selectedTicker) || null;
   const activeScannerStock = scannerResults.find(stock => tickersMatch(stock.ticker, selectedTicker)) || null;
@@ -2956,44 +3059,118 @@ export default function PremiumStockIntelligence({
           ) : (
           <>
           {activeSection === "markets" && (
-            <section className="mb-5 rounded-[28px] border border-[#00B7FF]/20 bg-[#081322] p-5 shadow-[0_24px_90px_rgba(0,0,0,.26)]">
-              <div className="mb-4 flex flex-col gap-2 md:flex-row md:items-end md:justify-between">
+            <section className="mb-5 rounded-[28px] border border-[#00B7FF]/20 bg-[#081322] p-4 shadow-[0_24px_90px_rgba(0,0,0,.26)]">
+              <div className="mb-4 flex flex-col gap-3 xl:flex-row xl:items-end xl:justify-between">
                 <div>
                   <p className="text-xs font-black uppercase tracking-widest text-[#00B7FF]">Markets</p>
-                  <h2 className="text-2xl font-black">Sector Relative Strength Leaders</h2>
-                  <p className="text-sm text-slate-400">Shows which sectors are leading today, for example Technology, Pharma, Metals and Energy.</p>
+                  <h2 className="text-2xl font-black">Sector Heatmap</h2>
+                  <p className="text-sm text-slate-400">Treemap view of sector leadership and weakness from the live scanner universe.</p>
                 </div>
-                <span className="rounded-2xl border border-white/10 px-3 py-2 text-xs font-bold text-slate-400">10 sectors tracked</span>
+                <span className="rounded-2xl border border-white/10 px-3 py-2 text-xs font-bold text-slate-400">{visibleSectorLeaders.length} sectors tracked</span>
               </div>
-              <div className="grid grid-cols-1 gap-2 md:grid-cols-2 xl:grid-cols-5">
-                {sectorLeaders.map(sector => (
-                  <div key={sector.sector} className="h-[180px] rounded-lg border border-gray-800 bg-[#0d1117] p-3">
-                    <div className="mb-1 flex items-start justify-between gap-2">
-                      <div>
-                        <h3 className="text-sm font-bold text-white">{sector.sector}</h3>
+              <div className="mb-3 flex flex-col gap-3 xl:flex-row xl:items-center xl:justify-between">
+                <div className="flex flex-wrap gap-2">
+                  {["Day", "Week", "Month", "Quarter", "Year"].map(timeframe => (
+                    <button
+                      key={timeframe}
+                      type="button"
+                      onClick={() => setSectorTimeframe(timeframe)}
+                      className={`rounded-xl border px-3 py-2 text-xs font-black transition ${sectorTimeframe === timeframe ? "border-[#00B7FF]/60 bg-[#00B7FF]/20 text-[#BFEFFF]" : "border-white/10 bg-white/[0.04] text-slate-400 hover:text-white"}`}
+                    >
+                      {timeframe}
+                    </button>
+                  ))}
+                </div>
+                <div className="flex min-w-0 flex-col gap-2 sm:flex-row">
+                  <input
+                    value={sectorSearch}
+                    onChange={event => setSectorSearch(event.target.value)}
+                    className="min-w-0 rounded-xl border border-white/10 bg-white/[0.04] px-3 py-2 text-xs outline-none placeholder:text-slate-500"
+                    placeholder="Search sector..."
+                  />
+                  <select
+                    value={sectorMetric}
+                    onChange={event => setSectorMetric(event.target.value)}
+                    className="rounded-xl border border-white/10 bg-[#0A1728] px-3 py-2 text-xs font-bold text-slate-200 outline-none"
+                  >
+                    <option value="performance">Performance %</option>
+                    <option value="relativeStrength">Relative Strength</option>
+                    <option value="momentumScore">Momentum Score</option>
+                    <option value="volumeExpansion">Volume Expansion</option>
+                  </select>
+                </div>
+              </div>
+              <div className="relative h-[68vh] min-h-[520px] overflow-auto rounded-2xl border border-white/10 bg-[#08111f] p-0.5 md:overflow-hidden">
+                {sectorTreemapTiles.map(tile => {
+                  const large = tile.width * tile.height > 850;
+                  const medium = tile.width * tile.height > 420;
+                  const bullish = tile.leaders.filter(stock => stock.changePercent >= 0).length;
+                  const bearish = tile.leaders.length - bullish;
+                  const topGainers = tile.leaders
+                    .filter(stock => stock.changePercent >= 0)
+                    .slice(0, 3)
+                    .map(stock => `${stock.ticker.replace(".NS", "").replace(".BO", "")} +${stock.changePercent.toFixed(2)}%`);
+                  const topLosers = tile.leaders
+                    .filter(stock => stock.changePercent < 0)
+                    .slice(0, 3)
+                    .map(stock => `${stock.ticker.replace(".NS", "").replace(".BO", "")} ${stock.changePercent.toFixed(2)}%`);
+                  const tooltip = [
+                    `${tile.sector}`,
+                    `Sector Strength: ${tile.avgChange >= 0 ? "+" : ""}${tile.avgChange.toFixed(2)}%`,
+                    `Sector Rank: #${tile.rank}`,
+                    `Bullish Stocks: ${bullish}`,
+                    `Bearish Stocks: ${bearish}`,
+                    `Average RS Score: ${Math.round(tile.avgScore)}/100`,
+                    `Top Gainers: ${topGainers.join(", ") || "None"}`,
+                    `Top Losers: ${topLosers.join(", ") || "None"}`
+                  ].join("\n");
+
+                  return (
+                    <div
+                      key={tile.sector}
+                      title={tooltip}
+                      className={`absolute overflow-hidden rounded-lg border border-white/[0.08] p-3 shadow-inner transition-all duration-500 hover:z-10 hover:scale-[1.01] hover:border-white/30 ${getSectorHeatColor(tile.avgChange)}`}
+                      style={{
+                        left: `${tile.x}%`,
+                        top: `${tile.y}%`,
+                        width: `${tile.width}%`,
+                        height: `${tile.height}%`
+                      }}
+                    >
+                      <div className="flex h-full flex-col justify-center">
+                        <div className="text-center">
+                          <h3 className={`font-black uppercase tracking-wide ${large ? "text-xl" : medium ? "text-sm" : "text-[10px]"}`}>{tile.sector}</h3>
+                          {medium && (
+                            <strong className={`mt-1 block font-mono ${large ? "text-3xl" : "text-lg"}`}>
+                              {tile.avgChange >= 0 ? "+" : ""}{tile.avgChange.toFixed(2)}%
+                            </strong>
+                          )}
+                          {large && <p className="mt-1 text-xs font-bold opacity-80">{tile.count} stocks</p>}
+                        </div>
+                        {large && (
+                          <div className="mt-3 space-y-1">
+                            {tile.leaders.slice(0, 3).map(stock => (
+                              <button
+                                key={`${tile.sector}-${stock.ticker}`}
+                                type="button"
+                                onClick={() => openStockDetail(stock.ticker)}
+                                className="flex w-full items-center justify-between rounded-md bg-black/15 px-2 py-1 text-left text-xs font-black backdrop-blur transition hover:bg-black/25"
+                              >
+                                <span>{stock.ticker.replace(".NS", "").replace(".BO", "")}</span>
+                                <span>{stock.changePercent >= 0 ? "+" : ""}{stock.changePercent.toFixed(2)}%</span>
+                              </button>
+                            ))}
+                          </div>
+                        )}
                       </div>
-                      <div className="text-right">
-                        <strong className={`text-sm font-bold ${sector.avgChange >= 0 ? "text-green-400" : "text-red-400"}`}>
-                          {sector.avgChange >= 0 ? "+" : ""}{sector.avgChange.toFixed(2)}%
-                        </strong>
-                      </div>
                     </div>
-                    <p className="mb-2 text-xs text-gray-600">{sector.count} stocks in scan</p>
-                    <div className="mb-3 h-1 w-full rounded-full bg-gray-800">
-                      <div className={`h-1 rounded-full ${sector.avgChange >= 0 ? "bg-green-400" : "bg-red-400"}`} style={{ width: `${Math.min(Math.abs(sector.avgChange) * 15, 100)}%` }} />
-                    </div>
-                    <div>
-                      {sector.leaders.slice(0, 2).map(stock => (
-                        <button key={stock.ticker} onClick={() => openStockDetail(stock.ticker)} className="flex w-full items-center justify-between py-0.5 text-left">
-                          <span className="text-xs font-bold text-gray-300">{stock.ticker.replace(".NS", "").replace(".BO", "")}</span>
-                          <span className={`text-xs font-mono ${stock.changePercent >= 0 ? "text-green-400" : "text-red-400"}`}>
-                            {stock.changePercent >= 0 ? "+" : ""}{stock.changePercent.toFixed(2)}%
-                          </span>
-                        </button>
-                      ))}
-                    </div>
+                  );
+                })}
+                {sectorTreemapTiles.length === 0 && (
+                  <div className="grid h-full place-items-center rounded-2xl border border-dashed border-white/10 text-sm text-slate-500">
+                    No sector data matched this search.
                   </div>
-                ))}
+                )}
               </div>
             </section>
           )}
