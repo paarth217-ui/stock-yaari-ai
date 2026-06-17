@@ -2238,7 +2238,7 @@ function instDefLabel(deliveryPercentage: number, deliveryRatio: number, volumeR
 }
 
 function detectBullishCandlestickPattern(history: any[]) {
-  const candles = history.slice(-5);
+  const candles = history.slice(-20);
   const latest = candles[candles.length - 1];
   const prev = candles[candles.length - 2];
   const prev2 = candles[candles.length - 3];
@@ -2246,38 +2246,54 @@ function detectBullishCandlestickPattern(history: any[]) {
     return {
       currentCandlestickPattern: null,
       previousCandlestickPattern: null,
-      bullishCandlestickPattern: false
+      bullishCandlestickPattern: false,
+      candlestickPatternScore: 0
     };
   }
 
   const body = (bar: any) => Math.abs((bar.close || 0) - (bar.open || 0));
-  const range = (bar: any) => Math.max((bar.high || 0) - (bar.low || 0), 0.01);
+  const bodyPct = (bar: any) => Math.abs((bar.close || 0) - (bar.open || 0)) / Math.max(bar.open || 1, 0.01);
   const isBull = (bar: any) => (bar.close || 0) > (bar.open || 0);
   const isBear = (bar: any) => (bar.close || 0) < (bar.open || 0);
   const midBody = (bar: any) => ((bar.open || 0) + (bar.close || 0)) / 2;
   const lowerWick = (bar: any) => Math.min(bar.open || 0, bar.close || 0) - (bar.low || 0);
   const upperWick = (bar: any) => (bar.high || 0) - Math.max(bar.open || 0, bar.close || 0);
 
-  const bullishEngulfing = isBear(prev) && isBull(latest) && latest.open <= prev.close && latest.close >= prev.open;
-  const piercingPattern = isBear(prev) && isBull(latest) && latest.open < prev.close && latest.close > midBody(prev) && latest.close < prev.open;
-  const morningStar = !!prev2 && isBear(prev2) && body(prev) <= range(prev) * 0.35 && isBull(latest) && latest.close > midBody(prev2);
+  const bullishEngulfing = isBear(prev) && isBull(latest) && latest.open <= prev.close && latest.close >= prev.open && bodyPct(latest) >= 0.005;
+  const piercingPattern = isBear(prev) && bodyPct(prev) >= 0.006 && latest.open < prev.low && isBull(latest) && latest.close > midBody(prev);
+  const morningStar = !!prev2 && isBear(prev2) && bodyPct(prev2) > 0.006 && bodyPct(prev) < 0.003 && isBull(latest) && bodyPct(latest) > 0.006 && latest.close > midBody(prev2);
   const lastThree = candles.slice(-3);
   const threeWhiteSoldiers = lastThree.length === 3 &&
     lastThree.every(isBull) &&
+    lastThree.every(bar => bodyPct(bar) >= 0.004) &&
+    lastThree[1].open > lastThree[0].open &&
+    lastThree[2].open > lastThree[1].open &&
     lastThree[1].close > lastThree[0].close &&
     lastThree[2].close > lastThree[1].close;
   const supportLow = Math.min(...history.slice(-20).map(bar => bar.low || Number.POSITIVE_INFINITY));
-  const hammerNearSupport = isBull(latest) &&
+  const hammerNearSupport = body(latest) > 0 &&
     lowerWick(latest) >= body(latest) * 2 &&
-    upperWick(latest) <= body(latest) * 1.2 &&
-    latest.low <= supportLow * 1.03;
+    upperWick(latest) <= body(latest) * 0.3 &&
+    latest.close <= supportLow * 1.015;
 
   let currentCandlestickPattern: string | null = null;
-  if (morningStar) currentCandlestickPattern = "Morning Star";
-  else if (bullishEngulfing) currentCandlestickPattern = "Bullish Engulfing";
-  else if (threeWhiteSoldiers) currentCandlestickPattern = "Three White Soldiers";
-  else if (piercingPattern) currentCandlestickPattern = "Piercing Pattern";
-  else if (hammerNearSupport) currentCandlestickPattern = "Hammer Near Support";
+  let candlestickPatternScore = 0;
+  if (morningStar) {
+    currentCandlestickPattern = "Morning Star";
+    candlestickPatternScore = 12;
+  } else if (threeWhiteSoldiers) {
+    currentCandlestickPattern = "Three White Soldiers";
+    candlestickPatternScore = 12;
+  } else if (bullishEngulfing) {
+    currentCandlestickPattern = "Bullish Engulfing";
+    candlestickPatternScore = 10;
+  } else if (piercingPattern) {
+    currentCandlestickPattern = "Piercing Pattern";
+    candlestickPatternScore = 8;
+  } else if (hammerNearSupport) {
+    currentCandlestickPattern = "Hammer Near Support";
+    candlestickPatternScore = 6;
+  }
 
   const previousCandlestickPattern = isBear(prev)
     ? "Bearish"
@@ -2288,8 +2304,47 @@ function detectBullishCandlestickPattern(history: any[]) {
   return {
     currentCandlestickPattern,
     previousCandlestickPattern,
-    bullishCandlestickPattern: !!currentCandlestickPattern
+    bullishCandlestickPattern: !!currentCandlestickPattern,
+    candlestickPatternScore
   };
+}
+
+function checkVWAPReclaim(history: any[], vwap: number): boolean {
+  if (history.length < 6 || !Number.isFinite(vwap)) return false;
+  const recent = history.slice(-5);
+  const pullbacks = recent.slice(0, 4).filter(candle => candle.close < vwap).length;
+  const prev = recent[3];
+  const last = recent[4];
+  return pullbacks >= 3 && prev.close < vwap && last.close > vwap && last.close > last.open;
+}
+
+function checkEMAFastSlowCross(history: any[]): boolean {
+  if (history.length < 22) return false;
+  const closes = history.map(candle => candle.close);
+  const ema9 = calculateEMA(closes, 9);
+  const ema21 = calculateEMA(closes, 21);
+  const lastIndex = closes.length - 1;
+  const last = history[lastIndex];
+  return ema9[lastIndex - 1] <= ema21[lastIndex - 1] && ema9[lastIndex] > ema21[lastIndex] && last.close > last.open;
+}
+
+function checkORBBreakout(history: any[]): boolean {
+  if (history.length < 20) return false;
+  const openingRange = history.slice(-20, -10);
+  const orbHigh = Math.max(...openingRange.map(candle => candle.high || 0));
+  if (!Number.isFinite(orbHigh) || orbHigh <= 0) return false;
+  const level = orbHigh * 1.003;
+  const prev = history[history.length - 2];
+  const last = history[history.length - 1];
+  return prev.close <= level && last.close > level && last.close > last.open;
+}
+
+function checkRangeBounce(history: any[]): boolean {
+  if (history.length < 20) return false;
+  const support = Math.min(...history.slice(-20).map(candle => candle.low || Number.POSITIVE_INFINITY));
+  const last = history[history.length - 1];
+  const prev = history[history.length - 2];
+  return Number.isFinite(support) && last.close <= support * 1.002 && last.close > last.open && last.close > prev.close;
 }
 
 // Sector-by-Ticker smart classifier
@@ -3176,20 +3231,23 @@ app.get("/api/momentum-stocks", async (req, res) => {
           const vwapExtensionZ = vwapStd > 0 ? (currentPrice - vwap) / vwapStd : 0;
           const closeInTopRange = clv >= 0.7;
 
-          let entryQuality: "A+" | "A" | "B" | "D" | "Extended" = "D";
-          let entryQualityReason = "RVOL below 1.5x; avoid low-confirmation entries";
+          let entryQuality: "A+" | "A" | "B" | "C" | "D" | "Extended" = "D";
+          let entryQualityReason = "RVOL below 1.0x; avoid low-institutional-participation entries";
           if (vwapExtensionZ > 2.5) {
             entryQuality = "Extended";
             entryQualityReason = "Extended more than 2.5 standard deviations above 20D VWAP";
           } else if (volRatio >= 3.0 && closeInTopRange) {
             entryQuality = "A+";
-            entryQualityReason = "RVOL >= 3.0x and close in top range";
+            entryQualityReason = "Strong breakout with RVOL >= 3.0x and close in top 20% of range";
           } else if (volRatio >= 2.0) {
             entryQuality = "A";
             entryQualityReason = "Good momentum with RVOL >= 2.0x";
           } else if (volRatio >= 1.5) {
             entryQuality = "B";
-            entryQualityReason = "Moderate volume with RVOL >= 1.5x";
+            entryQualityReason = "Moderate volume with RVOL >= 1.5x; enter with caution";
+          } else if (volRatio >= 1.0) {
+            entryQuality = "C";
+            entryQualityReason = "Low participation setup with RVOL below preferred threshold";
           }
 
           // Priority 6: Institutional Accumulation calculation
@@ -3207,38 +3265,49 @@ app.get("/api/momentum-stocks", async (req, res) => {
           const instDefAccumulationActive = passedDeliveryRule && passedVolumeRule && passedEmaRule;
 
           const candlestickSignal = detectBullishCandlestickPattern(history);
-          const macdBullish = indicators.macd.macdLine > indicators.macd.signalLine;
-          const greenVolumeScore = volRatio >= 4 ? 25 : volRatio >= 2 ? 22 : volRatio >= 1.5 ? 15 : volRatio >= 1.2 ? 8 : 0;
-          const greenRelativeStrengthScore = Math.max(0, Math.min(20, Math.round(((rsComposite + 10) / 35) * 20)));
-          const greenBreakoutScore = isConfirmedBreakout ? 20 : near52WeekHigh ? 10 : 0;
-          const greenTrendScore = aboveEMA20 && emaStackBullish ? 15 : aboveEMA20 && aboveEMA50 ? 11 : aboveEMA20 ? 7 : 0;
-          const greenCandlestickScore = candlestickSignal.bullishCandlestickPattern ? 10 : 0;
-          const greenInstitutionalScore = instDefAccumulationActive ? 10 : deliveryProxy ? 6 : 0;
-          const greenSignalScore = Math.max(0, Math.min(100, Math.round(
+          const greenVwapReclaim = checkVWAPReclaim(history, vwap);
+          const greenEmaFastSlowCross = checkEMAFastSlowCross(history);
+          const greenOrbBreakout = checkORBBreakout(history);
+          const greenRangeBounce = checkRangeBounce(history);
+          const greenVolumeScore = volRatio >= 3 ? 25 : volRatio >= 2 ? 18 : volRatio >= 1.5 ? 12 : volRatio >= 1 ? 6 : 0;
+          const greenRelativeStrengthScore = rsComposite > 1 ? 20 : rsComposite > 0.5 ? 12 : rsComposite > 0 ? 6 : 0;
+          const greenBreakoutScore = currentPrice > max20D ? 20 : currentPrice >= max20D * 0.99 ? 10 : 0;
+          const greenTrendScore = aboveEMA20 && emaStackBullish ? 15 : aboveEMA20 && aboveEMA50 ? 8 : 0;
+          const greenCandlestickScore = candlestickSignal.candlestickPatternScore ?? 0;
+          const greenInstitutionalScore = deliveryPercentage >= 60 ? 8 : deliveryPercentage >= 45 ? 5 : deliveryPercentage >= 30 ? 2 : 0;
+          const greenOriginalScore = Math.min(80,
             greenVolumeScore +
             greenRelativeStrengthScore +
             greenBreakoutScore +
             greenTrendScore +
             greenCandlestickScore +
             greenInstitutionalScore
-          )));
-          const greenSignalLevel = greenSignalScore > 80
+          );
+          const greenEntrySignalScore =
+            (greenVwapReclaim ? 8 : 0) +
+            (greenEmaFastSlowCross ? 7 : 0) +
+            (greenOrbBreakout ? 7 : 0) +
+            (greenRangeBounce ? 3 : 0);
+          const greenSignalScore = Math.max(0, Math.min(100, Math.round(greenOriginalScore + greenEntrySignalScore)));
+          const greenSignalLevel = greenSignalScore >= 80
             ? "Strong Green Signal"
             : greenSignalScore >= 65
               ? "Green Signal"
               : greenSignalScore >= 50
-                ? "Watchlist"
+                ? "Weak Signal"
                 : "No Signal";
           const greenSignalReasons = [
-            volRatio >= 2 ? `Volume breakout ${volRatio.toFixed(2)}x avg` : null,
-            isConfirmedBreakout ? `${breakoutType} confirmed` : null,
-            rsComposite > 0 ? "Relative strength > Nifty" : null,
-            aboveEMA20 ? "Above 20 EMA" : null,
-            emaStackBullish ? "20 EMA > 50 EMA trend alignment" : null,
-            macdBullish ? "MACD bullish" : null,
-            candlestickSignal.currentCandlestickPattern ? `${candlestickSignal.currentCandlestickPattern} detected` : null,
-            instDefAccumulationActive || deliveryProxy ? "Accumulation proxy active" : null
-          ].filter(Boolean);
+            greenVolumeScore > 0 ? `✓ RVOL ${volRatio.toFixed(2)}x confirms volume expansion` : "✗ RVOL below participation threshold",
+            greenRelativeStrengthScore > 0 ? "✓ Relative strength is outperforming Nifty" : "✗ Relative strength is not outperforming Nifty",
+            greenBreakoutScore >= 20 ? "✓ 20-day breakout confirmed" : greenBreakoutScore > 0 ? "✓ Price is within 1% of 20-day breakout" : "✗ No 20-day breakout proximity",
+            greenTrendScore > 0 ? "✓ Price trend is aligned above key EMAs" : "✗ EMA trend alignment unavailable",
+            greenCandlestickScore > 0 ? `✓ ${candlestickSignal.currentCandlestickPattern} detected` : "✗ Candlestick pattern unavailable",
+            greenInstitutionalScore > 0 ? "✓ Delivery or accumulation proxy supportive" : "✗ Delivery accumulation not confirmed",
+            greenVwapReclaim ? "✓ VWAP reclaim entry trigger" : "✗ VWAP reclaim not triggered",
+            greenEmaFastSlowCross ? "✓ EMA9 crossed above EMA21" : "✗ EMA9/EMA21 crossover not triggered",
+            greenOrbBreakout ? "✓ Opening range breakout trigger" : "✗ Opening range breakout not triggered",
+            greenRangeBounce ? "✓ Range bounce near support" : "✗ Range bounce not triggered"
+          ];
 
           // Early stage breakout probability
           let breakoutProbScore = 35;
