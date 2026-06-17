@@ -166,6 +166,9 @@ interface ScannedStock {
   momentumTrend?: { score1h: number; score4h: number; score1d: number; label: "Rising" | "Weakening" | "Stable" };
   signalBar?: number;
   signalBarLabel?: string;
+  greenSignalScore?: number;
+  greenSignalLevel?: string;
+  greenSignalReasons?: string[];
 }
 
 type TableCandidate = Partial<ScannedStock> & {
@@ -3191,6 +3194,33 @@ export default function PremiumStockIntelligence({
                           </div>
                         ))}
                       </div>
+                      {(activeScannerStock?.greenSignalScore !== undefined || activeScannerStock?.greenSignalLevel) && (
+                        <div className="mt-4 border-t border-white/10 pt-3">
+                          <span className="inline-flex rounded-xl border border-emerald-400/20 bg-emerald-400/[0.08] px-2 py-1 text-[10px] font-black uppercase tracking-wider text-emerald-300">
+                            {activeScannerStock?.greenSignalLevel || "GREEN SIGNAL"} · {Math.round(activeScannerStock?.greenSignalScore ?? 0)}/100
+                          </span>
+                          {(activeScannerStock?.greenSignalReasons?.length ?? 0) > 0 && (
+                            <div className="mt-2 flex flex-col gap-1">
+                              {activeScannerStock?.greenSignalReasons?.map((reason, index) => {
+                                const positive = reason.startsWith("✓");
+                                return (
+                                  <div
+                                    key={`${reason}-${index}`}
+                                    style={{
+                                      color: positive ? "#00ff88" : "#666666",
+                                      fontSize: "12px",
+                                      lineHeight: 1.4,
+                                      fontWeight: 500,
+                                    }}
+                                  >
+                                    {reason}
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </div>
+                      )}
                     </div>
                   </div>
                 </div>
