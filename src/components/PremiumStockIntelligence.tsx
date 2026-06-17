@@ -1689,7 +1689,22 @@ export default function PremiumStockIntelligence({
     .sort((a, b) => b.momentumScore - a.momentumScore)
     .slice(0, 5);
   const nearQualificationStocks = scannerData?.nearQualification || [];
-  const compactPickBaseRows = useMemo(() => scannerResults.map(normalizeScannerToPick), [scannerResults]);
+  const getActiveTabStocks = () => {
+    if (!scannerData) return [];
+    switch (activeTopPicksTab) {
+      case "intraday":
+        return scannerData.tables?.intradayMomentum ?? [];
+      case "weekly":
+        return scannerData.tables?.weeklySwing ?? [];
+      case "lowVol":
+        return scannerData.tables?.lowVolatilityMomentum ?? [];
+      case "breakouts":
+        return scannerData.tables?.emergingBreakouts ?? [];
+      default:
+        return [];
+    }
+  };
+  const compactPickBaseRows = useMemo(() => getActiveTabStocks().map(normalizeScannerToPick), [scannerData, activeTopPicksTab]);
   const weeklyGateDiagnostics = useMemo(() => {
     const counts = { gate1WeeklyRvol: 0, gate2WeeklyClv: 0, gate3WeeklyTrend: 0 };
     const first20Failures: Array<{ symbol: string; gate: string; reason: string }> = [];
@@ -1723,21 +1738,7 @@ export default function PremiumStockIntelligence({
     if (!scannerData) return;
     console.log("[Weekly Swing Gate Diagnostics]", weeklyGateDiagnostics);
   }, [scannerData?.timestamp, weeklyGateDiagnostics]);
-  const compactTabRows = (() => {
-    const sorted = [...compactPickBaseRows]
-      .filter(row => activeTopPicksTab !== "intraday" || row.rvol >= 2.0)
-      .filter(row => activeTopPicksTab !== "intraday" || (row.clv ?? 0) >= 0.70)
-      .filter(row => activeTopPicksTab !== "intraday" || (row.aboveEMA20 === true && (row.adx ?? 0) >= 20))
-      .filter(row => activeTopPicksTab !== "weekly" || (row.weeklyRvol ?? 0) >= 1.5)
-      .filter(row => activeTopPicksTab !== "weekly" || (row.weeklyClv ?? 0) >= 0.50)
-      .filter(row => activeTopPicksTab !== "weekly" || (row.weeklyAboveEMA20 === true && row.weeklyEMA20AboveEMA50 === true && (row.weeklyAdx ?? 0) >= 25))
-      .filter(row => activeTopPicksTab !== "lowVol" || (row.atrPct !== undefined && row.atrPct >= 1.5 && row.atrPct <= 4))
-      .filter(row => scoreForTopPickTab(row, activeTopPicksTab) !== undefined)
-      .sort((a, b) => (scoreForTopPickTab(b, activeTopPicksTab) || -1) - (scoreForTopPickTab(a, activeTopPicksTab) || -1));
-    if (activeTopPicksTab === "lowVol") return sorted.slice(0, 5);
-    if (activeTopPicksTab === "breakouts") return sorted.slice(0, 3);
-    return sorted.slice(0, 10);
-  })();
+  const compactTabRows = compactPickBaseRows;
   const selectedTopPickRow = selectedTopPickSymbol
     ? compactTabRows.find(row => row.symbol === selectedTopPickSymbol) || null
     : null;
