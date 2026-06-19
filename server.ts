@@ -2573,20 +2573,51 @@ function getMarketOpenMinutes() {
 }
 
 const getMinRvol = (baseRvol: number): number => {
-  const minsOpen = getMarketOpenMinutes();
-  if (minsOpen < 30) return baseRvol * 0.25;
-  if (minsOpen < 60) return baseRvol * 0.50;
-  if (minsOpen < 90) return baseRvol * 0.75;
-  return baseRvol;
+  try {
+    const minsOpen = getMarketOpenMinutes();
+    if (minsOpen < 0) return baseRvol * 0.10;
+    if (minsOpen < 30) return baseRvol * 0.25;
+    if (minsOpen < 60) return baseRvol * 0.50;
+    if (minsOpen < 90) return baseRvol * 0.75;
+    return baseRvol;
+  } catch {
+    return baseRvol * 0.50;
+  }
 };
 
 function buildLiveScannerTables(stocks: any[]) {
   const pct = (value: number) => parseFloat(Math.max(0, Math.min(100, value)).toFixed(1));
+  const num = (...values: any[]) => {
+    for (const value of values) {
+      const parsed = Number(value);
+      if (Number.isFinite(parsed) && parsed > 0) return parsed;
+    }
+    return 0;
+  };
+  const signedNum = (...values: any[]) => {
+    for (const value of values) {
+      const parsed = Number(value);
+      if (Number.isFinite(parsed)) return parsed;
+    }
+    return 0;
+  };
+  const uniqueBySymbol = (rows: any[], limit: number) => {
+    const seen = new Set<string>();
+    const result: any[] = [];
+    for (const row of rows) {
+      const symbol = getSymbol(row);
+      if (!symbol || seen.has(symbol)) continue;
+      seen.add(symbol);
+      result.push(row);
+      if (result.length >= limit) break;
+    }
+    return result;
+  };
   const breakoutPosition = (stock: any) => {
-    const high20 = stock.high20Day || stock.prev20DH || 0;
-    const low20 = stock.low20Day || 0;
+    const high20 = num(stock.high20Day, stock.prev20DH, stock.fiftyTwoWeekHigh, stock.currentPrice);
+    const low20 = num(stock.low20Day, stock.currentPrice * 0.95);
     const range = high20 - low20;
-    return range > 0 ? pct(((stock.currentPrice - low20) / range) * 100) : 0;
+    return range > 0 ? pct(((num(stock.close, stock.currentPrice) - low20) / range) * 100) : 0;
   };
   const getSymbol = (stock: any) => stock.symbol || stock.ticker;
   const decorateTab = (
@@ -2652,28 +2683,37 @@ function buildLiveScannerTables(stocks: any[]) {
   const allScored = stocks
     .map(withIntradayConfirmations)
     .map(withIntradayBreakoutBoost);
+  console.log("allScored.length before table filters:", allScored.length);
+  if (allScored[0]) {
+    console.log("allScored sample object:", JSON.stringify(allScored[0], null, 2));
+  }
   const intradayFilter = (stock: any) => {
-    const close = Number(stock.close ?? stock.currentPrice ?? 0);
+    const close = num(stock.close, stock.currentPrice);
+    const ema20 = num(stock.ema20, stock.sma20, close);
     return !nearClose &&
-      (stock.volumeRatio || 0) >= getMinRvol(2.0) &&
-      (stock.changePercent || 0) >= 0.8 &&
-      close > stock.ema20;
+      num(stock.rvol, stock.volumeRatio) >= getMinRvol(2.0) &&
+      signedNum(stock.dayChange, stock.changePercent) >= 0.5 &&
+      close >= ema20 * 0.995;
   };
   const swingFilter = (stock: any) => {
-    const close = Number(stock.close ?? stock.currentPrice ?? 0);
-    return (stock.volumeRatio || 0) >= getMinRvol(1.2) &&
-      (stock.changePercent || 0) >= 0.2 &&
-      close > stock.ema50 &&
-      (stock.expectedSwingGain || 0) >= 8 &&
-      (stock.deliveryPercentage || 0) >= 35;
+    const close = num(stock.close, stock.currentPrice);
+    const ema50 = num(stock.ema50, stock.ema20, stock.sma20, close);
+    return num(stock.rvol, stock.volumeRatio) >= getMinRvol(1.2) &&
+      signedNum(stock.dayChange, stock.changePercent) >= 0.2 &&
+      close >= ema50 * 0.99 &&
+      num(stock.expectedSwingGain, stock.swing5d, stock.breakoutProbability) >= 5 &&
+      num(stock.deliveryPercentage, stock.delivery) >= 25;
   };
   const lowVolFilter = (stock: any) => {
-    const close = Number(stock.close ?? stock.currentPrice ?? 0);
-    return (stock.atrPercent ?? 99) <= 3.5 &&
-      (stock.deliveryPercentage || 0) >= 35 &&
-      (stock.changePercent || 0) >= 0.1 &&
-      (stock.changePercent || 0) <= 5.0 &&
-      close > stock.ema50;
+    const close = num(stock.close, stock.currentPrice);
+    const ema50 = num(stock.ema50, stock.ema20, stock.sma20, close);
+    const dayChange = signedNum(stock.dayChange, stock.changePercent);
+    const atrPct = num(stock.atrPercent, stock.atrPct, 99);
+    return atrPct <= 4.0 &&
+      num(stock.deliveryPercentage, stock.delivery) >= 25 &&
+      dayChange >= -0.5 &&
+      dayChange <= 5.0 &&
+      close >= ema50 * 0.98;
   };
   const intraday = allScored
     .filter(intradayFilter)
@@ -2683,7 +2723,7 @@ function buildLiveScannerTables(stocks: any[]) {
   const weeklyAll = allScored
     .filter(swingFilter)
     .sort((a, b) => (b.expectedSwingGain || 0) - (a.expectedSwingGain || 0));
-  const weekly = weeklyAll.slice(0, 10);
+  const weekly = uniqueBySymbol(weeklyAll, 10);
   const weeklySymbols = new Set(weekly.map(getSymbol));
   const lowVolAll = allScored
     .filter(lowVolFilter)
@@ -2691,16 +2731,16 @@ function buildLiveScannerTables(stocks: any[]) {
   const lowVolUnique = lowVolAll.filter(stock => !intradaySymbols.has(getSymbol(stock)) && !weeklySymbols.has(getSymbol(stock))).slice(0, 5);
   const lowVolatility = lowVolUnique.length >= 3
     ? lowVolUnique
-    : lowVolAll.slice(0, 5);
+    : uniqueBySymbol(lowVolAll, 5);
   const withEmergingBreakoutGate = (stock: any) => {
-    const close = Number(stock.close ?? stock.currentPrice ?? 0);
-    const high200Day = Number(stock.high200Day ?? 0);
-    const rvol = Number(stock.rvol ?? stock.volumeRatio ?? 0);
+    const close = num(stock.close, stock.currentPrice);
+    const high200Day = num(stock.high200Day, stock.fiftyTwoWeekHigh, stock.high52Week, close);
+    const rvol = num(stock.rvol, stock.volumeRatio);
     const tier = String(stock.tier || stock.qualificationTier || "").replace(/^Tier\s+/i, "");
     const near200DayHigh = high200Day > 0 && close >= high200Day * 0.92;
     const minPrice = close >= 50;
     const rvolQualified = rvol >= getMinRvol(1.0);
-    const tierQualified = ["A", "B", "C"].includes(tier);
+    const tierQualified = !tier || ["A", "B", "C"].includes(tier);
     const potentialBreakout =
       near200DayHigh &&
       minPrice &&
@@ -2719,6 +2759,14 @@ function buildLiveScannerTables(stocks: any[]) {
       emergingBreakoutReadiness: high200Day > 0 ? close / high200Day : 0
     };
   };
+  const emergingFilter = (stock: any) => withEmergingBreakoutGate(stock).potentialBreakout === true;
+  console.log("Raw tab filter pass counts:", {
+    total: allScored.length,
+    intraday: allScored.filter(intradayFilter).length,
+    swing: allScored.filter(swingFilter).length,
+    lowvol: allScored.filter(lowVolFilter).length,
+    emerging: allScored.filter(emergingFilter).length
+  });
   const emergingAll = allScored
     .map(withEmergingBreakoutGate)
     .filter(stock => stock.potentialBreakout === true)
@@ -2726,20 +2774,30 @@ function buildLiveScannerTables(stocks: any[]) {
   const emergingUnique = emergingAll.filter(stock => !intradaySymbols.has(getSymbol(stock)) && !weeklySymbols.has(getSymbol(stock))).slice(0, 3);
   const emerging = emergingUnique.length > 0
     ? emergingUnique
-    : emergingAll.slice(0, 3);
+    : uniqueBySymbol(emergingAll, 3);
   const primarySymbols = new Set([...intradaySymbols, ...weeklySymbols]);
+  const finalIntraday = uniqueBySymbol(intraday, 10);
+  console.log("Tab filter counts:", {
+    total: allScored.length,
+    minRvolIntraday: getMinRvol(2.0),
+    intradayStrict: allScored.filter(intradayFilter).length,
+    intraday: finalIntraday.length,
+    swing: weekly.length,
+    lowvol: lowVolatility.length,
+    emerging: emerging.length
+  });
 
   return {
-    intradayMomentum: decorateTab(intraday, "INTRADAY", stock => ({
-      signalBar: pct(((stock.volumeRatio || 0) / 5) * 100),
+    intradayMomentum: decorateTab(finalIntraday, "INTRADAY", stock => ({
+      signalBar: pct((num(stock.rvol, stock.volumeRatio) / 5) * 100),
       signalBarLabel: stock.signalBarLabel || "RVOL STRENGTH"
     })),
     weeklySwing: decorateTab(weekly, "SWING", stock => ({
-      signalBar: pct((stock.expectedSwingGain || 0) * 3),
+      signalBar: pct(num(stock.expectedSwingGain, stock.swing5d, stock.breakoutProbability) * 3),
       signalBarLabel: "SWING POTENTIAL"
     })),
     lowVolatilityMomentum: decorateTab(lowVolatility, "LOW-VOL", stock => ({
-      signalBar: pct(stock.deliveryPercentage || 0),
+      signalBar: pct(num(stock.deliveryPercentage, stock.delivery)),
       signalBarLabel: "DELIVERY %"
     }), primarySymbols),
     emergingBreakouts: decorateTab(emerging, "BREAKOUT", stock => ({
