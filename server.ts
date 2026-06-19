@@ -1953,6 +1953,7 @@ interface ChartFetchOptions {
   interval?: string;
   minPoints?: number;
   cacheScope?: string;
+  logFetch?: boolean;
 }
 
 function getYahooChartOptions(timeframe?: string): ChartFetchOptions {
@@ -2004,14 +2005,31 @@ async function fetchYahooChart(ticker: string, options: ChartFetchOptions = {}):
   const encodedTicker = encodeURIComponent(ticker.trim().toUpperCase());
   const range = options.range || "1y";
   const interval = options.interval || "1d";
-  const response = await fetch(
-    `https://query1.finance.yahoo.com/v8/finance/chart/${encodedTicker}?range=${encodeURIComponent(range)}&interval=${encodeURIComponent(interval)}`,
-    {
-      headers: {
-        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
+  const yahooUrl = `https://query1.finance.yahoo.com/v8/finance/chart/${encodedTicker}?range=${encodeURIComponent(range)}&interval=${encodeURIComponent(interval)}`;
+  if (options.logFetch) console.log("Fetching:", yahooUrl);
+  const fetchWithRetry = async (url: string, retries = 2) => {
+    for (let attempt = 0; attempt <= retries; attempt += 1) {
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 20000);
+      try {
+        const response = await fetch(url, {
+          signal: controller.signal,
+          headers: {
+            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
+          }
+        });
+        clearTimeout(timeoutId);
+        if (response.ok) return response;
+        if (attempt === retries) return response;
+      } catch (error) {
+        clearTimeout(timeoutId);
+        if (attempt === retries) throw error;
       }
+      await new Promise(resolve => setTimeout(resolve, 2000));
     }
-  );
+    throw new Error("Yahoo Finance retry loop exhausted");
+  };
+  const response = await fetchWithRetry(yahooUrl);
 
   if (!response.ok) {
     throw new Error(`Yahoo Finance responded with status ${response.status}`);
@@ -2213,6 +2231,7 @@ app.get("/api/search", (req, res) => {
 // Helper to normalize tickers containing short codes (e.g. RELIANCE, TCS, INFY) to their Indian suffixes automatically
 function normalizeTicker(ticker: string): string {
   const t = ticker.trim().toUpperCase();
+  if (t.startsWith("^")) return t;
   if (t.endsWith(".NS") || t.endsWith(".BO")) {
     return t;
   }
@@ -2224,38 +2243,49 @@ function normalizeTicker(ticker: string): string {
   if (STOCK_NAMES[boTicker] || SEARCHABLE_STOCKS.some(s => s.ticker === boTicker)) {
     return boTicker;
   }
+  if (/^[A-Z0-9&-]+$/.test(t)) {
+    return nsTicker;
+  }
   return t;
 }
 
-// 1.75. GET /api/stock-detail
-// Single-symbol chart endpoint for detail pages. It uses Yahoo chart per symbol
-// with a requested timeframe, while computing indicators from a full daily lookback.
-app.get("/api/stock-detail", async (req, res) => {
+async function sendStockDetailResponse(rawTicker: string, timeframeInput: string | undefined, res: any) {
   try {
-    const rawTicker = (req.query.ticker as string || "").trim();
-    if (!rawTicker) {
+    const requestedTicker = (rawTicker || "").trim();
+    if (!requestedTicker) {
       return res.status(400).json({ error: "ticker is required" });
     }
 
-    const ticker = normalizeTicker(rawTicker);
-    const timeframe = (req.query.timeframe as string || "3M").toUpperCase();
+    const ticker = normalizeTicker(requestedTicker);
+    const timeframe = (timeframeInput || "3M").toUpperCase();
     const chartOptions = getYahooChartOptions(timeframe);
-    const chartHistory = await fetchLiveChart(ticker, chartOptions);
+    const chartHistory = await fetchLiveChart(ticker, { ...chartOptions, logFetch: true });
     const indicatorHistory = chartOptions.cacheScope === "1Y"
       ? chartHistory
-      : await fetchLiveChart(ticker, getYahooChartOptions("1Y"));
+      : await fetchLiveChart(ticker, { ...getYahooChartOptions("1Y"), logFetch: true });
 
     const payload = await buildStockPayload(ticker, chartHistory, indicatorHistory);
 
-    res.json({
+    return res.json({
       ...payload,
       timeframe: chartOptions.cacheScope,
       dataProvider: providerUsageByTicker.get(`${ticker}|${chartOptions.cacheScope}|${chartOptions.interval}`) || providerUsageByTicker.get(ticker) || "Yahoo Finance",
     });
   } catch (error) {
     console.error("Stock detail endpoint failed:", error);
-    res.status(502).json({ error: (error as Error).message || "Failed to fetch live stock detail" });
+    return res.status(502).json({ error: (error as Error).message || "Failed to fetch live stock detail" });
   }
+}
+
+// 1.75. GET /api/stock-detail
+// Single-symbol chart endpoint for detail pages. It uses Yahoo chart per symbol
+// with a requested timeframe, while computing indicators from a full daily lookback.
+app.get("/api/stock-detail", async (req, res) => {
+  return sendStockDetailResponse(req.query.ticker as string, req.query.timeframe as string | undefined, res);
+});
+
+app.get("/api/stock/:ticker", async (req, res) => {
+  return sendStockDetailResponse(req.params.ticker, req.query.timeframe as string | undefined, res);
 });
 
 // 2. GET /api/stocks

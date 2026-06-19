@@ -1930,7 +1930,7 @@ export default function PremiumStockIntelligence({
     setDetailLoadError(null);
     const timeoutId = window.setTimeout(() => {
       setDetailLoadError("Could not load stock data. Please retry.");
-    }, 10000);
+    }, 25000);
 
     return () => window.clearTimeout(timeoutId);
   }, [activeSection, selectedTicker, stocks]);
@@ -3540,6 +3540,7 @@ export default function PremiumStockIntelligence({
                     type="button"
                     onClick={() => {
                       setDetailLoadError(null);
+                      onSelectTicker(selectedTicker);
                       onRefresh();
                     }}
                     className="rounded-2xl bg-[#00B7FF] px-4 py-2 text-sm font-black text-black hover:bg-cyan-300"
