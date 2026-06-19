@@ -33,7 +33,7 @@ interface Props {
   holdings: Holding[];
   pendingLimitOrders?: Array<{ id: string; ticker: string; targetPrice: number; quantity: number; createdAt: string }>;
   stocksLatestPrices: Record<string, { currentPrice: number; name: string }>;
-  onSelectTicker: (ticker: string) => void;
+  onSelectTicker: (ticker: string) => void | Promise<void>;
   onAddWatchlist: (ticker: string) => void;
   onRemoveWatchlist: (ticker: string) => void;
   onOpenPaperBuy: (ticker: string, price: number) => void;
@@ -466,6 +466,11 @@ function getLogoText(stock: { ticker: string }) {
 
 function stripExchangeSuffix(ticker: string) {
   return ticker.replace(".NS", "").replace(".BO", "").toUpperCase();
+}
+
+function toNseTicker(ticker: string) {
+  const cleanTicker = ticker.trim().toUpperCase();
+  return /\.(NS|BO)$/i.test(cleanTicker) ? cleanTicker : `${cleanTicker}.NS`;
 }
 
 function tickersMatch(left: string, right: string) {
@@ -1745,7 +1750,7 @@ function ScannerTable({
   stocks: ScannedStock[];
   scoreLabel: string;
   scoreFor: (stock: ScannedStock) => number;
-  onSelectTicker: (ticker: string) => void;
+  onSelectTicker: (ticker: string) => void | Promise<void>;
   onAddWatchlist: (ticker: string) => void;
 }) {
   return (
@@ -2208,14 +2213,16 @@ export default function PremiumStockIntelligence({
     if (section === "ai") setChatOpen(true);
   };
 
-  const openStockDetail = (ticker: string) => {
+  const openStockDetail = async (ticker: string) => {
+    const normalizedTicker = toNseTicker(ticker);
     setDetailReturnSection(activeSection === "stockDetail" ? detailReturnSection : activeSection);
-    onSelectTicker(ticker);
+    setDetailLoadError(null);
+    await onSelectTicker(normalizedTicker);
     setActiveSection("stockDetail");
   };
 
-  const selectDashboardPick = (ticker: string) => {
-    onSelectTicker(ticker);
+  const selectDashboardPick = async (ticker: string) => {
+    await onSelectTicker(toNseTicker(ticker));
     setActiveSection("dashboard");
   };
 
@@ -2806,8 +2813,8 @@ export default function PremiumStockIntelligence({
                                 <td className={`px-3 py-2 text-right font-black ${rrClass}`}>{rr.toFixed(1)}:1</td>
                                 <td className="px-3 py-2 text-center">
                                   <div className="flex flex-wrap items-center justify-center gap-1">
-                                    <button onClick={(event) => { event.stopPropagation(); openStockDetail(`${row.symbol}.NS`); }} className="rounded-xl border border-white/10 px-2 py-1 text-[10px] font-black text-slate-300">VIEW</button>
-                                    <button onClick={(event) => { event.stopPropagation(); onAddWatchlist(`${row.symbol}.NS`); }} className="rounded-xl border border-white/10 px-2 py-1 text-[10px] font-black text-[#00B7FF]">+</button>
+                                    <button onClick={(event) => { event.stopPropagation(); void openStockDetail(row.symbol); }} className="rounded-xl border border-white/10 px-2 py-1 text-[10px] font-black text-slate-300">VIEW</button>
+                                    <button onClick={(event) => { event.stopPropagation(); onAddWatchlist(toNseTicker(row.symbol)); }} className="rounded-xl border border-white/10 px-2 py-1 text-[10px] font-black text-[#00B7FF]">+</button>
                                     <button onClick={(event) => { event.stopPropagation(); void toggleCatalyst(row); }} className="rounded-xl border border-white/10 px-2 py-1 text-[10px] font-black text-amber-200">NEWS</button>
                                     <button onClick={(event) => { event.stopPropagation(); toggleDiagnose(row); }} className="rounded-xl bg-[#00B7FF] px-2 py-1 text-[10px] font-black text-black">DIAGNOSE</button>
                                   </div>
@@ -2948,8 +2955,8 @@ export default function PremiumStockIntelligence({
                   </div>
 
                   <div className="mt-4 grid grid-cols-2 gap-2">
-                    <button onClick={() => openStockDetail(`${selectedTopPickRow.symbol}.NS`)} className="rounded-2xl bg-[#00B7FF] px-3 py-2 text-xs font-black text-black">View Full Detail</button>
-                    <button onClick={() => onAddWatchlist(`${selectedTopPickRow.symbol}.NS`)} className="rounded-2xl border border-white/10 px-3 py-2 text-xs font-black text-slate-200">Add Watchlist</button>
+                    <button onClick={() => void openStockDetail(selectedTopPickRow.symbol)} className="rounded-2xl bg-[#00B7FF] px-3 py-2 text-xs font-black text-black">View Full Detail</button>
+                    <button onClick={() => onAddWatchlist(toNseTicker(selectedTopPickRow.symbol))} className="rounded-2xl border border-white/10 px-3 py-2 text-xs font-black text-slate-200">Add Watchlist</button>
                   </div>
                 </aside>
               )}
