@@ -2566,6 +2566,12 @@ function isWithinThirtyMinutesOfMarketClose() {
   return istMinutes >= marketClose - 30 && istMinutes <= marketClose;
 }
 
+function getMarketOpenMinutes() {
+  const now = new Date();
+  const istMinutes = ((now.getUTCHours() * 60 + now.getUTCMinutes()) + 330) % 1440;
+  return istMinutes - (9 * 60 + 15);
+}
+
 function buildLiveScannerTables(stocks: any[]) {
   const usedSymbols = new Set<string>();
   const pct = (value: number) => parseFloat(Math.max(0, Math.min(100, value)).toFixed(1));
@@ -2587,6 +2593,8 @@ function buildLiveScannerTables(stocks: any[]) {
     return picked;
   };
   const nearClose = isWithinThirtyMinutesOfMarketClose();
+  const marketOpenMins = getMarketOpenMinutes();
+  const earlyMarket = marketOpenMins >= 0 && marketOpenMins < 45;
   const withIntradayConfirmations = (stock: any) => {
     const adx = Number(stock.adx?.adx ?? stock.adx ?? 0);
     const rsi = Number(stock.rsi ?? 50);
@@ -2637,33 +2645,46 @@ function buildLiveScannerTables(stocks: any[]) {
   };
   const intraday = stocks
     .map(withIntradayConfirmations)
-    .filter(stock =>
-      (stock.volumeRatio || 0) >= 2.0 &&
-      (stock.changePercent || 0) >= 1.5 &&
-      stock.currentPrice > stock.ema20 &&
-      stock.intradayAdxTrending &&
-      stock.intradayRsiMomentum &&
-      stock.intradayVwapConfirmed &&
-      !nearClose
-    )
+    .filter(stock => {
+      const close = Number(stock.close ?? stock.currentPrice ?? 0);
+      const intradayQualified = earlyMarket
+        ? (stock.volumeRatio || 0) >= 1.5 &&
+          (stock.changePercent || 0) >= 0.8 &&
+          close > stock.ema20
+        : (stock.volumeRatio || 0) >= 2.0 &&
+          (stock.changePercent || 0) >= 1.5 &&
+          close > stock.ema20 &&
+          stock.intradayAdxTrending &&
+          stock.intradayRsiMomentum &&
+          stock.intradayVwapConfirmed;
+      return intradayQualified && !nearClose;
+    })
     .map(withIntradayBreakoutBoost)
     .sort((a, b) => ((b.finalScore || 0) - (a.finalScore || 0)) || ((b.volumeRatio || 0) - (a.volumeRatio || 0)));
   const weekly = stocks
-    .filter(stock =>
-      (stock.volumeRatio || 0) >= 1.2 &&
-      (stock.changePercent || 0) >= 0.3 &&
-      stock.ema20 > stock.ema50 &&
-      (stock.expectedSwingGain || 0) >= 8 &&
-      (stock.deliveryPercentage || 0) >= 40
-    )
+    .filter(stock => {
+      const close = Number(stock.close ?? stock.currentPrice ?? 0);
+      return earlyMarket
+        ? (stock.volumeRatio || 0) >= 1.0 &&
+          (stock.changePercent || 0) >= 0.2 &&
+          close > stock.ema50
+        : (stock.volumeRatio || 0) >= 1.2 &&
+          (stock.changePercent || 0) >= 0.3 &&
+          stock.ema20 > stock.ema50 &&
+          (stock.expectedSwingGain || 0) >= 8 &&
+          (stock.deliveryPercentage || 0) >= 40;
+    })
     .sort((a, b) => (b.expectedSwingGain || 0) - (a.expectedSwingGain || 0));
   const lowVolatility = stocks
-    .filter(stock =>
-      (stock.atrPercent || Number.POSITIVE_INFINITY) <= 3.5 &&
-      (stock.changePercent || 0) >= 0.2 &&
-      (stock.changePercent || 0) <= 4.0 &&
-      (stock.deliveryPercentage || 0) >= 35 &&
-      (stock.volumeRatio || 0) >= 1.0
+    .filter(stock => earlyMarket
+      ? (stock.atrPercent || Number.POSITIVE_INFINITY) <= 4.0 &&
+        (stock.deliveryPercentage || 0) >= 25 &&
+        (stock.volumeRatio || 0) >= 0.8
+      : (stock.atrPercent || Number.POSITIVE_INFINITY) <= 3.5 &&
+        (stock.changePercent || 0) >= 0.2 &&
+        (stock.changePercent || 0) <= 4.0 &&
+        (stock.deliveryPercentage || 0) >= 35 &&
+        (stock.volumeRatio || 0) >= 1.0
     )
     .sort((a, b) => (b.deliveryPercentage || 0) - (a.deliveryPercentage || 0));
   const withEmergingBreakoutGate = (stock: any) => {
@@ -4245,10 +4266,16 @@ app.get("/api/momentum-stocks", async (req, res) => {
     const scannerPerformance = updateScannerPerformanceLedger(finalRanked);
     const scanId = `scan-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
     queueCatalystsForScan(scanId, finalRanked);
+    const responseTimestamp = new Date().toISOString();
+    const responseMarketOpenMins = getMarketOpenMinutes();
+    const responseEarlyMarket = responseMarketOpenMins >= 0 && responseMarketOpenMins < 45;
 
     const scannerResponse = {
       scanId,
-      timestamp: new Date().toISOString(),
+      timestamp: responseTimestamp,
+      earlyMarket: responseEarlyMarket,
+      scanMode: responseEarlyMarket ? "Early market mode" : "Full filter mode",
+      lastScanDisplay: `Last scan: ${new Date(responseTimestamp).toLocaleTimeString("en-IN", { timeZone: "Asia/Kolkata" })} — ${responseEarlyMarket ? "Early market mode" : "Full filter mode"}`,
       scannedCount: candidates.length,
       passedCount: finalRanked.length,
       cacheState: {
