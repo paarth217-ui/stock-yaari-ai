@@ -3110,8 +3110,10 @@ export default function PremiumStockIntelligence({
               </div>
               <div className="relative h-[68vh] min-h-[520px] overflow-auto rounded-2xl border border-white/10 bg-[#08111f] p-0.5 md:overflow-hidden">
                 {sectorTreemapTiles.map(tile => {
-                  const large = tile.width * tile.height > 850;
-                  const medium = tile.width * tile.height > 420;
+                  const cellArea = tile.width * tile.height;
+                  const large = cellArea > 850;
+                  const medium = cellArea > 420;
+                  const sectorFontSize = Math.max(9, Math.min(14, cellArea / 800));
                   const bullish = tile.leaders.filter(stock => stock.changePercent >= 0).length;
                   const bearish = tile.leaders.length - bullish;
                   const topGainers = tile.leaders
@@ -3137,7 +3139,8 @@ export default function PremiumStockIntelligence({
                     <div
                       key={tile.sector}
                       title={tooltip}
-                      className={`absolute overflow-hidden rounded-lg border border-white/[0.08] p-3 shadow-inner transition-all duration-500 hover:z-10 hover:scale-[1.01] hover:border-white/30 ${getSectorHeatColor(tile.avgChange)}`}
+                      aria-label={`${tile.sector}: ${tile.avgChange >= 0 ? "+" : ""}${tile.avgChange.toFixed(2)}%, ${tile.count} stocks`}
+                      className={`absolute overflow-hidden rounded-lg border border-white/[0.08] shadow-inner transition-all duration-500 hover:z-10 hover:scale-[1.01] hover:border-white/30 ${medium ? "p-3" : "p-1"} ${getSectorHeatColor(tile.avgChange)}`}
                       style={{
                         left: `${tile.x}%`,
                         top: `${tile.y}%`,
@@ -3145,9 +3148,15 @@ export default function PremiumStockIntelligence({
                         height: `${tile.height}%`
                       }}
                     >
-                      <div className="flex h-full flex-col justify-center">
-                        <div className="text-center">
-                          <h3 className={`font-black uppercase tracking-wide ${large ? "text-xl" : medium ? "text-sm" : "text-[10px]"}`}>{tile.sector}</h3>
+                      <div className="flex h-full min-h-0 flex-col justify-center">
+                        <div className="min-w-0 text-center">
+                          <h3
+                            title={tile.sector}
+                            className="block w-full break-words font-black uppercase tracking-normal"
+                            style={{ fontSize: `${sectorFontSize}px`, lineHeight: 1.1, overflowWrap: "anywhere" }}
+                          >
+                            {tile.sector}
+                          </h3>
                           {medium && (
                             <strong className={`mt-1 block font-mono ${large ? "text-3xl" : "text-lg"}`}>
                               {tile.avgChange >= 0 ? "+" : ""}{tile.avgChange.toFixed(2)}%
