@@ -25,6 +25,7 @@ const CATALYST_BACKGROUND_CONCURRENCY = 3;
 const NEWS_CACHE_TTL_MS = 30 * 60 * 1000;
 const CATALYST_CACHE_TTL_MS = 45 * 60 * 1000;
 const CATALYST_SCAN_TTL_MS = 60 * 60 * 1000;
+const SECTOR_HEATMAP_CACHE_TTL_MS = 5 * 60 * 1000;
 const MAX_CATALYST_QUEUE_PER_SCAN = 25;
 const NSE_EQUITY_LIST_URL = "https://archives.nseindia.com/content/equities/EQUITY_L.csv";
 const NSE_ALL_INDICES_URL = "https://www.nseindia.com/api/allIndices";
@@ -110,9 +111,11 @@ const priceDataCache = new Map<string, CacheEntry<any[]>>();
 const indicatorCache = new Map<string, CacheEntry<any>>();
 const discoveryCache = new Map<string, CacheEntry<any>>();
 const scannerResultCache = new Map<string, CacheEntry<any>>();
+const sectorHeatmapCache = new Map<string, CacheEntry<any[]>>();
 const nseUniverseCache = new Map<string, CacheEntry<string[]>>();
 const providerUsageByTicker = new Map<string, string>();
 const liveChartInFlight = new Map<string, Promise<any[]>>();
+let sectorHeatmapInFlight: Promise<Record<string, any[]>> | null = null;
 let scannerInFlight: Promise<any> | null = null;
 let yahooSession: { crumb: string; cookie: string; timestamp: number } | null = null;
 let yahooSessionPromise: Promise<{ crumb: string; cookie: string }> | null = null;
@@ -2203,6 +2206,108 @@ app.get("/api/market-status", async (req, res) => {
     });
   } catch (error) {
     res.status(500).json({ error: "Failed to assemble market indices" });
+  }
+});
+
+type SectorHeatmapPeriod = "day" | "week" | "month" | "quarter" | "year";
+
+const SECTOR_HEATMAP_LOOKBACKS: Record<SectorHeatmapPeriod, number> = {
+  day: 1,
+  week: 5,
+  month: 21,
+  quarter: 63,
+  year: 252
+};
+
+async function buildSectorHeatmapPeriodData(): Promise<Record<string, any[]>> {
+  const symbols = Array.from(new Set(CANONICAL_SECTOR_TICKERS.map(normalizeIndianTicker)));
+  const histories = await mapWithConcurrency(symbols, EXPENSIVE_API_CONCURRENCY, async ticker => {
+    try {
+      const history = await fetchLiveChart(ticker, {
+        range: "2y",
+        interval: "1d",
+        minPoints: 2,
+        cacheScope: "SECTOR_HEATMAP_2Y"
+      });
+      return { ticker, history };
+    } catch (error) {
+      console.warn(`Sector heatmap history unavailable for ${ticker}:`, (error as Error).message);
+      return null;
+    }
+  });
+  const historyByTicker = new Map(
+    histories.filter((entry): entry is { ticker: string; history: any[] } => Boolean(entry)).map(entry => [entry.ticker, entry.history])
+  );
+
+  return Object.fromEntries(
+    Object.entries(SECTOR_HEATMAP_LOOKBACKS).map(([period, lookbackDays]) => {
+      const sectors = CANONICAL_SECTORS.map(sector => {
+        const movers = sector.stocks.flatMap(symbol => {
+          const ticker = normalizeIndianTicker(symbol);
+          const history = historyByTicker.get(ticker);
+          if (!history || history.length < 2) return [];
+          const latest = history[history.length - 1];
+          const baseline = history[Math.max(0, history.length - 1 - lookbackDays)];
+          if (!latest?.close || !baseline?.close) return [];
+          const changePercent = ((latest.close - baseline.close) / baseline.close) * 100;
+          return [{
+            ticker,
+            changePercent: parseFloat(changePercent.toFixed(2)),
+            currentPrice: parseFloat(latest.close.toFixed(2))
+          }];
+        });
+        const avgChange = movers.length > 0
+          ? movers.reduce((sum, mover) => sum + mover.changePercent, 0) / movers.length
+          : 0;
+        const topMovers = [...movers]
+          .sort((a, b) => b.changePercent - a.changePercent)
+          .slice(0, 3);
+
+        return {
+          sectorName: sector.name,
+          changePercent: parseFloat(avgChange.toFixed(2)),
+          stockCount: movers.length,
+          topMovers,
+          sectorScore: Math.max(0, Math.min(100, Math.round(50 + avgChange * 10)))
+        };
+      });
+      return [period, sectors.sort((a, b) => b.changePercent - a.changePercent)];
+    })
+  );
+}
+
+// GET /api/markets/heatmap?period=day|week|month|quarter|year
+app.get("/api/markets/heatmap", async (req, res) => {
+  const requestedPeriod = String(req.query.period || "day").toLowerCase();
+  const period: SectorHeatmapPeriod = requestedPeriod in SECTOR_HEATMAP_LOOKBACKS
+    ? requestedPeriod as SectorHeatmapPeriod
+    : "day";
+
+  try {
+    const cached = readCache(sectorHeatmapCache, period, SECTOR_HEATMAP_CACHE_TTL_MS);
+    if (cached) {
+      return res.json({ period, lookbackDays: SECTOR_HEATMAP_LOOKBACKS[period], sectors: cached, timestamp: new Date().toISOString() });
+    }
+
+    if (!sectorHeatmapInFlight) {
+      sectorHeatmapInFlight = buildSectorHeatmapPeriodData().finally(() => {
+        sectorHeatmapInFlight = null;
+      });
+    }
+    const allPeriods = await sectorHeatmapInFlight;
+    Object.entries(allPeriods).forEach(([cachePeriod, sectors]) => {
+      writeCache(sectorHeatmapCache, cachePeriod, sectors);
+    });
+
+    return res.json({
+      period,
+      lookbackDays: SECTOR_HEATMAP_LOOKBACKS[period],
+      sectors: allPeriods[period],
+      timestamp: new Date().toISOString()
+    });
+  } catch (error) {
+    console.error("Sector heatmap fetch failed:", error);
+    return res.status(503).json({ error: "Live sector heatmap data is unavailable" });
   }
 });
 

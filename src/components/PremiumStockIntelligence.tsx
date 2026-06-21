@@ -115,12 +115,29 @@ const chatQuickPrompts = [
   "Compare to Nifty"
 ];
 
+type SectorHeatmapStock = Pick<ScannedStock, "ticker" | "changePercent"> & Partial<ScannedStock>;
+
 type SectorLeaderView = {
   sector: string;
   avgChange: number;
   avgScore: number;
   count: number;
-  leaders: ScannedStock[];
+  leaders: SectorHeatmapStock[];
+};
+
+type SectorHeatmapPeriod = "day" | "week" | "month" | "quarter" | "year";
+
+type SectorHeatmapResponse = {
+  period: SectorHeatmapPeriod;
+  lookbackDays: number;
+  timestamp: string;
+  sectors: Array<{
+    sectorName: string;
+    changePercent: number;
+    stockCount: number;
+    sectorScore: number;
+    topMovers: Array<{ ticker: string; changePercent: number; currentPrice: number }>;
+  }>;
 };
 
 type TreemapTile = SectorLeaderView & {
@@ -1875,7 +1892,9 @@ export default function PremiumStockIntelligence({
   const [activeTopPicksTab, setActiveTopPicksTab] = useState<TopPicksTab>("intraday");
   const [watchlistSortKey, setWatchlistSortKey] = useState<WatchlistSortKey>("ticker");
   const [watchlistSortAsc, setWatchlistSortAsc] = useState(true);
-  const [sectorTimeframe, setSectorTimeframe] = useState("Day");
+  const [sectorPeriod, setSectorPeriod] = useState<SectorHeatmapPeriod>("day");
+  const [sectorHeatmapData, setSectorHeatmapData] = useState<SectorHeatmapResponse | null>(null);
+  const [sectorHeatmapLoading, setSectorHeatmapLoading] = useState(false);
   const [sectorMetric, setSectorMetric] = useState("performance");
   const [sectorSearch, setSectorSearch] = useState("");
   const [openCatalystSymbol, setOpenCatalystSymbol] = useState<string | null>(null);
@@ -1925,6 +1944,30 @@ export default function PremiumStockIntelligence({
       if (timeoutId) window.clearTimeout(timeoutId);
     };
   }, []);
+
+  useEffect(() => {
+    if (activeSection !== "markets") return;
+    let cancelled = false;
+
+    const fetchSectorHeatmap = async () => {
+      try {
+        setSectorHeatmapLoading(true);
+        const response = await fetch(`/api/markets/heatmap?period=${sectorPeriod}`);
+        if (!response.ok) throw new Error("Sector heatmap request failed");
+        const data = await response.json() as SectorHeatmapResponse;
+        if (!cancelled) setSectorHeatmapData(data);
+      } catch (error) {
+        if (!cancelled) console.warn("Sector heatmap period sync failed:", error);
+      } finally {
+        if (!cancelled) setSectorHeatmapLoading(false);
+      }
+    };
+
+    fetchSectorHeatmap();
+    return () => {
+      cancelled = true;
+    };
+  }, [activeSection, sectorPeriod]);
 
   useEffect(() => {
     if (activeSection !== "stockDetail" || stocks.some(stock => tickersMatch(stock.ticker, selectedTicker))) {
@@ -2021,6 +2064,20 @@ export default function PremiumStockIntelligence({
     .filter(stock => Math.abs(stock.changePercent) > 6 || (stock.atrPercent || 0) > 4)
     .slice(0, 5);
   const sectorLeaders = useMemo(() => {
+    if (sectorHeatmapData?.sectors?.length) {
+      return sectorHeatmapData.sectors.map(sector => ({
+        sector: sector.sectorName,
+        avgChange: sector.changePercent,
+        avgScore: sector.sectorScore,
+        count: sector.stockCount,
+        leaders: sector.topMovers.map(mover => {
+          const scannerStock = scannerResults.find(stock => tickersMatch(stock.ticker, mover.ticker));
+          return scannerStock
+            ? { ...scannerStock, changePercent: mover.changePercent }
+            : { ticker: mover.ticker, changePercent: mover.changePercent };
+        })
+      }));
+    }
     return (scannerData?.sectors ?? []).map(sector => {
       const leaders = sector.tickers
         .map(ticker => scannerResults.find(stock => tickersMatch(stock.ticker, ticker)))
@@ -2036,7 +2093,7 @@ export default function PremiumStockIntelligence({
         leaders
       };
     });
-  }, [scannerData?.sectors, scannerResults]);
+  }, [sectorHeatmapData, scannerData?.sectors, scannerResults]);
   const visibleSectorLeaders = useMemo(() => {
     const search = sectorSearch.trim().toLowerCase();
     return sectorLeaders
@@ -3078,17 +3135,18 @@ export default function PremiumStockIntelligence({
               </div>
               <div className="mb-3 flex flex-col gap-3 xl:flex-row xl:items-center xl:justify-between">
                 <div className="flex flex-wrap gap-2">
-                  {["Day", "Week", "Month", "Quarter", "Year"].map(timeframe => (
+                  {(["day", "week", "month", "quarter", "year"] as SectorHeatmapPeriod[]).map(period => (
                     <button
-                      key={timeframe}
+                      key={period}
                       type="button"
-                      onClick={() => setSectorTimeframe(timeframe)}
-                      className={`rounded-xl border px-3 py-2 text-xs font-black transition ${sectorTimeframe === timeframe ? "border-[#00B7FF]/60 bg-[#00B7FF]/20 text-[#BFEFFF]" : "border-white/10 bg-white/[0.04] text-slate-400 hover:text-white"}`}
+                      onClick={() => setSectorPeriod(period)}
+                      className={`rounded-xl border px-3 py-2 text-xs font-black capitalize transition ${sectorPeriod === period ? "border-[#00B7FF]/60 bg-[#00B7FF]/20 text-[#BFEFFF]" : "border-white/10 bg-white/[0.04] text-slate-400 hover:text-white"}`}
                     >
-                      {timeframe}
+                      {period}
                     </button>
                   ))}
                 </div>
+                {sectorHeatmapLoading && <span className="text-xs font-bold text-[#00B7FF]">Updating period data...</span>}
                 <div className="flex min-w-0 flex-col gap-2 sm:flex-row">
                   <input
                     value={sectorSearch}
