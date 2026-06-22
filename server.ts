@@ -2,6 +2,7 @@ import express from "express";
 import path from "path";
 import fs from "fs";
 import net from "net";
+import Fuse from "fuse.js";
 import { GoogleGenAI, Type } from "@google/genai";
 import dotenv from "dotenv";
 
@@ -28,6 +29,9 @@ const CATALYST_SCAN_TTL_MS = 60 * 60 * 1000;
 const SECTOR_HEATMAP_CACHE_TTL_MS = 5 * 60 * 1000;
 const MAX_CATALYST_QUEUE_PER_SCAN = 25;
 const NSE_EQUITY_LIST_URL = "https://archives.nseindia.com/content/equities/EQUITY_L.csv";
+const NSE_SEARCH_EQUITY_LIST_URL = "https://nsearchives.nseindia.com/content/equities/EQUITY_L.csv";
+const NSE_SEARCH_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
+const NSE_SEARCH_FALLBACK_PATH = "/tmp/nse_fallback.json";
 const NSE_ALL_INDICES_URL = "https://www.nseindia.com/api/allIndices";
 const MIN_DISCOVERY_ADTV_CR = 0;
 const MIN_DISCOVERY_AVG_VOLUME = 0;
@@ -711,6 +715,87 @@ function parseNseEquityCsv(csvText: string) {
   }
 
   return Array.from(symbols);
+}
+
+type NseSearchStock = { symbol: string; name: string };
+let nseSearchStocks: NseSearchStock[] | null = null;
+let nseSearchFuse: Fuse<NseSearchStock> | null = null;
+let nseSearchLoadedAt = 0;
+let nseSearchLoadInFlight: Promise<NseSearchStock[]> | null = null;
+
+function parseNseSearchCsv(csvText: string): NseSearchStock[] {
+  const lines = csvText.split(/\r?\n/).filter(Boolean);
+  const header = parseCsvLine(lines[0] || "").map(cell => cell.replace(/^"|"$/g, "").trim().toUpperCase());
+  const symbolIndex = header.indexOf("SYMBOL");
+  const nameIndex = header.indexOf("NAME OF COMPANY");
+  const seriesIndex = header.indexOf("SERIES");
+  if (symbolIndex < 0 || nameIndex < 0) {
+    throw new Error("NSE equity CSV did not include symbol and company-name columns");
+  }
+
+  const stocks = new Map<string, NseSearchStock>();
+  for (const line of lines.slice(1)) {
+    const cells = parseCsvLine(line);
+    const symbol = (cells[symbolIndex] || "").replace(/^"|"$/g, "").trim().toUpperCase();
+    const name = (cells[nameIndex] || "").replace(/^"|"$/g, "").trim();
+    const series = seriesIndex >= 0
+      ? (cells[seriesIndex] || "").replace(/^"|"$/g, "").trim().toUpperCase()
+      : "EQ";
+    if (!symbol || !name || !/^[A-Z0-9&.-]+$/.test(symbol)) continue;
+    if (series && !["EQ", "BE", "BZ", "SM", "ST"].includes(series)) continue;
+    stocks.set(symbol, { symbol, name });
+  }
+  return Array.from(stocks.values());
+}
+
+function setNseSearchCache(stocks: NseSearchStock[]) {
+  nseSearchStocks = stocks;
+  nseSearchFuse = new Fuse(stocks, {
+    keys: [
+      { name: "symbol", weight: 0.7 },
+      { name: "name", weight: 0.3 }
+    ],
+    threshold: 0.3,
+    ignoreLocation: true,
+    includeScore: true
+  });
+  nseSearchLoadedAt = Date.now();
+}
+
+async function loadNseSearchUniverse(): Promise<NseSearchStock[]> {
+  if (nseSearchStocks && Date.now() - nseSearchLoadedAt < NSE_SEARCH_CACHE_TTL_MS) {
+    return nseSearchStocks;
+  }
+  if (nseSearchLoadInFlight) return nseSearchLoadInFlight;
+
+  nseSearchLoadInFlight = (async () => {
+    try {
+      const response = await fetch(NSE_SEARCH_EQUITY_LIST_URL, {
+        headers: { "User-Agent": "Mozilla/5.0", "Accept": "text/csv,text/plain,*/*" }
+      });
+      if (!response.ok) throw new Error(`NSE search universe responded with ${response.status}`);
+      const stocks = parseNseSearchCsv(await response.text());
+      if (stocks.length < 2000) throw new Error(`NSE search universe returned only ${stocks.length} stocks`);
+      setNseSearchCache(stocks);
+      try {
+        fs.mkdirSync(path.dirname(NSE_SEARCH_FALLBACK_PATH), { recursive: true });
+        fs.writeFileSync(NSE_SEARCH_FALLBACK_PATH, JSON.stringify(stocks), "utf8");
+      } catch (error) {
+        console.warn("Unable to persist NSE search fallback cache:", (error as Error).message);
+      }
+      return stocks;
+    } catch (error) {
+      if (!fs.existsSync(NSE_SEARCH_FALLBACK_PATH)) throw error;
+      const fallback = JSON.parse(fs.readFileSync(NSE_SEARCH_FALLBACK_PATH, "utf8")) as NseSearchStock[];
+      if (!Array.isArray(fallback) || fallback.length === 0) throw error;
+      setNseSearchCache(fallback);
+      return fallback;
+    }
+  })().finally(() => {
+    nseSearchLoadInFlight = null;
+  });
+
+  return nseSearchLoadInFlight;
 }
 
 async function loadFullNseUniverse() {
@@ -2313,23 +2398,31 @@ app.get("/api/markets/heatmap", async (req, res) => {
 
 // 1.5. GET /api/search
 // Service to query and autocomplete US & Indian stocks by name or ticker
-app.get("/api/search", (req, res) => {
+app.get("/api/search", async (req, res) => {
   try {
-    const query = (req.query.q as string || "").trim().toLowerCase();
+    const query = (req.query.q as string || "").trim();
     if (!query) {
       return res.json([]);
     }
 
-    const matches = SEARCHABLE_STOCKS.filter(stock => 
-      stock.ticker.toLowerCase().includes(query) || 
-      stock.name.toLowerCase().includes(query) ||
-      stock.ticker.replace(".NS", "").replace(".BO", "").toLowerCase() === query
+    const stocks = await loadNseSearchUniverse();
+    if (!nseSearchFuse) setNseSearchCache(stocks);
+    const normalizedQuery = query.toUpperCase().replace(/[^A-Z0-9&.-]/g, "");
+    const prefixMatches = stocks
+      .filter(stock => stock.symbol.startsWith(normalizedQuery))
+      .sort((a, b) => {
+        const exactDifference = Number(b.symbol === normalizedQuery) - Number(a.symbol === normalizedQuery);
+        return exactDifference || a.symbol.length - b.symbol.length || a.symbol.localeCompare(b.symbol);
+      });
+    const fuzzyMatches = (nseSearchFuse?.search(query) || []).map(result => result.item);
+    const ranked = Array.from(
+      new Map([...prefixMatches, ...fuzzyMatches].map(stock => [stock.symbol, stock])).values()
     );
 
-    res.json(matches.slice(0, 10));
+    return res.json(ranked.slice(0, 10));
   } catch (error) {
     console.error("Autocomplete search failed:", error);
-    res.status(500).json({ error: "Failed to query search index" });
+    return res.status(503).json({ error: "Failed to load the NSE search universe" });
   }
 });
 
@@ -3945,8 +4038,8 @@ app.get("/api/momentum-stocks", async (req, res) => {
             currentCandlestickPattern: candlestickSignal.currentCandlestickPattern,
             previousCandlestickPattern: candlestickSignal.previousCandlestickPattern,
             bullishCandlestickPattern: candlestickSignal.bullishCandlestickPattern,
-            asmGsm: "No",
-            illiquid: "No",
+            asmGsm: "Unavailable",
+            illiquid: "Unavailable",
             aboveEMA20,
             aboveEMA50,
             aboveEMA200,

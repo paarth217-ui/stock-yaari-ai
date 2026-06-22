@@ -2,12 +2,8 @@ import React, { useState, useEffect, useRef } from "react";
 import { Search, Loader2, X, AlertCircle, Globe, Zap } from "lucide-react";
 
 interface SearchSuggestion {
-  ticker: string;
+  symbol: string;
   name: string;
-  sector: string;
-  currency: string;
-  market: string;
-  marketCap?: number;
 }
 
 interface Props {
@@ -131,7 +127,7 @@ export default function StockSearchBar({ onSelectTicker, watchlist, onAddWatchli
     } else if (e.key === "Enter") {
       e.preventDefault();
       if (activeIndex >= 0 && activeIndex < suggestions.length) {
-        handleSelect(suggestions[activeIndex].ticker);
+        handleSelect(suggestions[activeIndex].symbol);
       } else {
         handleSearchSubmit();
       }
@@ -217,11 +213,12 @@ export default function StockSearchBar({ onSelectTicker, watchlist, onAddWatchli
             </div>
             <div className="max-h-72 overflow-y-auto">
               {suggestions.map((item, idx) => {
-                const isInWatchlist = watchlist.includes(item.ticker);
+                const nseTicker = `${item.symbol}.NS`;
+                const isInWatchlist = watchlist.includes(nseTicker);
                 return (
                   <div
-                    key={item.ticker}
-                    onClick={() => handleSelect(item.ticker)}
+                    key={item.symbol}
+                    onClick={() => handleSelect(item.symbol)}
                     onMouseEnter={() => setActiveIndex(idx)}
                     className={`px-4 py-2.5 flex items-center justify-between border-b border-white/5 last:border-0 cursor-pointer transition-colors font-mono select-none ${
                       idx === activeIndex ? "bg-[#18263F] text-white" : "text-[#F8FAFC]"
@@ -229,22 +226,13 @@ export default function StockSearchBar({ onSelectTicker, watchlist, onAddWatchli
                   >
                     <div className="flex flex-col truncate pr-2">
                       <div className="flex items-center gap-2">
-                        <span className="text-xs font-black text-white">{item.ticker}</span>
-                        <span className={`text-[8px] font-sans font-bold px-1.5 py-0.2 rounded-sm border ${
-                          item.market === "US" 
-                            ? "bg-[#00D4FF]/10 border-[#00D4FF]/20 text-[#00D4FF]" 
-                            : "bg-[#00E676]/10 border-[#00E676]/20 text-[#00E676]"
-                        }`}>
-                          {item.market}
-                        </span>
+                        <span className="text-xs font-black text-white">{item.symbol}</span>
+                        <span className="border border-[#00E676]/20 bg-[#00E676]/10 px-1.5 py-0.5 text-[8px] font-bold text-[#00E676]">NSE</span>
                       </div>
                       <span className="text-[10px] text-[#94A3B8] truncate font-sans mt-0.5">{item.name}</span>
                     </div>
 
-                    <div className="flex items-center gap-2 max-w-xs shrink-0">
-                      <span className="text-[8px] text-[#94A3B8] uppercase bg-[#111B2E] px-2 py-0.5 rounded border border-white/5 font-sans whitespace-nowrap">
-                        {item.sector}
-                      </span>
+                    <div className="flex max-w-xs shrink-0 items-center gap-2">
                       {isInWatchlist ? (
                         <span className="text-[8px] bg-emerald-500/15 border border-emerald-500/20 text-[#10B981] font-bold px-2 py-0.5 rounded-full font-sans whitespace-nowrap">
                           Monitored
@@ -254,7 +242,7 @@ export default function StockSearchBar({ onSelectTicker, watchlist, onAddWatchli
                           type="button"
                           onClick={(e) => {
                             e.stopPropagation();
-                            onAddWatchlist(item.ticker);
+                            onAddWatchlist(nseTicker);
                           }}
                           className="text-[8px] bg-[#00D4FF]/10 hover:bg-[#00D4FF] hover:text-black border border-[#00D4FF]/30 text-[#00D4FF] font-black px-2 py-0.5 rounded-full transition-all cursor-pointer font-sans whitespace-nowrap"
                         >

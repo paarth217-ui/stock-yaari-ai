@@ -44,6 +44,11 @@ interface Props {
   newsLoading?: boolean;
 }
 
+interface HeaderSearchSuggestion {
+  symbol: string;
+  name: string;
+}
+
 const navItems = [
   { label: "Dashboard", icon: Home, section: "dashboard" },
   { label: "Top Picks", icon: Target, section: "topPicks" },
@@ -1869,6 +1874,9 @@ export default function PremiumStockIntelligence({
   onRefresh
 }: Props) {
   const [query, setQuery] = useState("");
+  const [searchSuggestions, setSearchSuggestions] = useState<HeaderSearchSuggestion[]>([]);
+  const [showSearchSuggestions, setShowSearchSuggestions] = useState(false);
+  const searchRequestRef = useRef(0);
   const [chatOpen, setChatOpen] = useState(false);
   const [activeSection, setActiveSection] = useState<DashboardSection>("dashboard");
   const [detailReturnSection, setDetailReturnSection] = useState<DashboardSection>("dashboard");
@@ -1902,6 +1910,33 @@ export default function PremiumStockIntelligence({
   const [selectedTopPickSymbol, setSelectedTopPickSymbol] = useState<string | null>(null);
   const [catalystCache, setCatalystCache] = useState<Record<string, string>>({});
   const [loadingCatalyst, setLoadingCatalyst] = useState<string | null>(null);
+
+  useEffect(() => {
+    const search = query.trim();
+    if (search.length < 2) {
+      setSearchSuggestions([]);
+      setShowSearchSuggestions(false);
+      return;
+    }
+
+    const requestId = ++searchRequestRef.current;
+    const timeoutId = window.setTimeout(async () => {
+      try {
+        const response = await fetch(`/api/search?q=${encodeURIComponent(search)}`);
+        if (!response.ok) throw new Error("Search suggestions failed");
+        const matches = await response.json() as HeaderSearchSuggestion[];
+        if (requestId !== searchRequestRef.current) return;
+        setSearchSuggestions(matches);
+        setShowSearchSuggestions(true);
+      } catch {
+        if (requestId !== searchRequestRef.current) return;
+        setSearchSuggestions([]);
+        setShowSearchSuggestions(false);
+      }
+    }, 180);
+
+    return () => window.clearTimeout(timeoutId);
+  }, [query]);
 
   const fetchMomentumScanner = async (silent = false) => {
     try {
@@ -2169,8 +2204,18 @@ export default function PremiumStockIntelligence({
   const handleSubmit = (event: FormEvent) => {
     event.preventDefault();
     if (!query.trim()) return;
-    onSelectTicker(query.trim().toUpperCase());
+    const ticker = query.trim().toUpperCase();
+    onSelectTicker(ticker);
     setQuery("");
+    setSearchSuggestions([]);
+    setShowSearchSuggestions(false);
+  };
+
+  const handleSearchSuggestionSelect = (ticker: string) => {
+    onSelectTicker(ticker);
+    setQuery("");
+    setSearchSuggestions([]);
+    setShowSearchSuggestions(false);
   };
 
   const handleWatchlistSubmit = (event: FormEvent) => {
@@ -2427,15 +2472,41 @@ export default function PremiumStockIntelligence({
 
         <main className="min-w-0 flex-1 p-4 pb-24 md:p-6">
           <header className="mb-5 flex flex-col gap-4 xl:flex-row xl:items-center xl:justify-between">
-            <form onSubmit={handleSubmit} className="flex h-12 max-w-2xl flex-1 items-center gap-3 rounded-2xl border border-white/10 bg-white/[0.04] px-4 shadow-[0_20px_80px_rgba(0,0,0,.25)]">
+            <form onSubmit={handleSubmit} className="relative flex h-12 max-w-2xl flex-1 items-center gap-3 rounded-2xl border border-white/10 bg-white/[0.04] px-4 shadow-[0_20px_80px_rgba(0,0,0,.25)]">
               <Search size={18} className="text-slate-400" />
               <input
                 value={query}
                 onChange={event => setQuery(event.target.value)}
+                onFocus={() => searchSuggestions.length > 0 && setShowSearchSuggestions(true)}
+                onBlur={() => window.setTimeout(() => setShowSearchSuggestions(false), 120)}
+                onKeyDown={event => {
+                  if (event.key === "Escape") setShowSearchSuggestions(false);
+                }}
                 placeholder="Search stocks, indices, sectors, or news..."
                 className="min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:text-slate-500"
               />
               <span className="hidden rounded-lg border border-white/10 px-2 py-1 text-xs text-slate-500 sm:block">Ctrl /</span>
+              {showSearchSuggestions && searchSuggestions.length > 0 && (
+                <div className="absolute left-0 right-0 top-[calc(100%+8px)] z-[100] max-h-80 overflow-y-auto rounded-2xl border border-[#00B7FF]/25 bg-[#081524]/95 p-1.5 shadow-[0_24px_70px_rgba(0,0,0,.7)] backdrop-blur-xl">
+                  {searchSuggestions.map(suggestion => (
+                    <button
+                      key={suggestion.symbol}
+                      type="button"
+                      onMouseDown={event => event.preventDefault()}
+                      onClick={() => handleSearchSuggestionSelect(suggestion.symbol)}
+                      className="flex w-full items-center justify-between gap-4 rounded-xl px-3 py-2.5 text-left transition hover:bg-white/[0.07]"
+                    >
+                      <span className="min-w-0">
+                        <strong className="block text-sm text-white">{suggestion.symbol}</strong>
+                        <span className="block truncate text-xs text-slate-400">{suggestion.name}</span>
+                      </span>
+                      <span className="shrink-0 rounded-lg border border-white/10 bg-white/[0.04] px-2 py-1 text-[10px] font-bold text-[#00B7FF]">
+                        NSE
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              )}
             </form>
             <div className="flex items-center justify-between gap-4">
               <div className="text-right">
