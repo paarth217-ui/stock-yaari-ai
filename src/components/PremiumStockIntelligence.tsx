@@ -21,6 +21,8 @@ import {
   Zap
 } from "lucide-react";
 import { Holding, MarketSummary, StockData } from "../types";
+import PaperOrderModal, { PaperOrderDirection } from "./paperTrading/PaperOrderModal";
+import PaperTradingPage from "../pages/PaperTrading";
 
 interface Props {
   stocks: StockData[];
@@ -58,6 +60,7 @@ const navItems = [
   { label: "F&O Intelligence", icon: Activity, section: "foIntelligence" },
   { label: "Markets", icon: BarChart3, section: "markets" },
   { label: "News", icon: Newspaper, section: "news" },
+  { label: "Paper Trading", icon: Zap, section: "paperTrading" },
   { label: "Portfolio", icon: BriefcaseBusiness, section: "portfolio" },
   { label: "Settings", icon: Settings, section: "settings" }
 ] as const;
@@ -68,6 +71,14 @@ const PICKS_API_KEY = "YOUR_KEY_HERE";
 
 type TopPicksTab = "intraday" | "weekly" | "lowVol" | "breakouts";
 type WatchlistSortKey = "ticker" | "price" | "change" | "rsi";
+
+function getPaperTradingUserId(): string {
+  const stored = localStorage.getItem("stock_yaari_paper_user_id");
+  if (stored) return stored;
+  const generated = crypto.randomUUID();
+  localStorage.setItem("stock_yaari_paper_user_id", generated);
+  return generated;
+}
 
 const buildChatPrompt = (
   userQuestion: string,
@@ -1878,7 +1889,7 @@ export default function PremiumStockIntelligence({
   const [showSearchSuggestions, setShowSearchSuggestions] = useState(false);
   const searchRequestRef = useRef(0);
   const [chatOpen, setChatOpen] = useState(false);
-  const [activeSection, setActiveSection] = useState<DashboardSection>("dashboard");
+  const [activeSection, setActiveSection] = useState<DashboardSection>(() => window.location.pathname === "/paper-trading" ? "paperTrading" : "dashboard");
   const [detailReturnSection, setDetailReturnSection] = useState<DashboardSection>("dashboard");
   const [detailLoadError, setDetailLoadError] = useState<string | null>(null);
   const [chatInput, setChatInput] = useState("");
@@ -1910,6 +1921,15 @@ export default function PremiumStockIntelligence({
   const [selectedTopPickSymbol, setSelectedTopPickSymbol] = useState<string | null>(null);
   const [catalystCache, setCatalystCache] = useState<Record<string, string>>({});
   const [loadingCatalyst, setLoadingCatalyst] = useState<string | null>(null);
+  const [paperTradingUserId] = useState(getPaperTradingUserId);
+  const [paperPortfolioRefresh, setPaperPortfolioRefresh] = useState(0);
+  const [paperOrder, setPaperOrder] = useState<{ symbol: string; direction: PaperOrderDirection; price: number } | null>(null);
+
+  useEffect(() => {
+    const handlePopState = () => setActiveSection(window.location.pathname === "/paper-trading" ? "paperTrading" : "dashboard");
+    window.addEventListener("popstate", handlePopState);
+    return () => window.removeEventListener("popstate", handlePopState);
+  }, []);
 
   useEffect(() => {
     const search = query.trim();
@@ -2312,6 +2332,8 @@ export default function PremiumStockIntelligence({
 
   const navigate = (section: DashboardSection) => {
     setActiveSection(section);
+    const nextPath = section === "paperTrading" ? "/paper-trading" : "/";
+    if (window.location.pathname !== nextPath) window.history.pushState({}, "", nextPath);
     if (section === "ai") setChatOpen(true);
   };
 
@@ -2520,7 +2542,9 @@ export default function PremiumStockIntelligence({
             </div>
           </header>
 
-          {activeSection === "portfolio" ? (
+          {activeSection === "paperTrading" ? (
+            <PaperTradingPage userId={paperTradingUserId} refreshKey={paperPortfolioRefresh} />
+          ) : activeSection === "portfolio" ? (
             <section className="space-y-5">
               <div className="rounded-[28px] border border-white/10 bg-[#0A1728]/80 p-5 shadow-[0_26px_90px_rgba(0,0,0,.28)]">
                 <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
@@ -2945,6 +2969,12 @@ export default function PremiumStockIntelligence({
                                     <button onClick={(event) => { event.stopPropagation(); onAddWatchlist(toNseTicker(row.symbol)); }} className="rounded-xl border border-white/10 px-2 py-1 text-[10px] font-black text-[#00B7FF]">+</button>
                                     <button onClick={(event) => { event.stopPropagation(); void toggleCatalyst(row); }} className="rounded-xl border border-white/10 px-2 py-1 text-[10px] font-black text-amber-200">NEWS</button>
                                     <button onClick={(event) => { event.stopPropagation(); toggleDiagnose(row); }} className="rounded-xl bg-[#00B7FF] px-2 py-1 text-[10px] font-black text-black">DIAGNOSE</button>
+                                    {activeTopPicksTab === "intraday" && (
+                                      <>
+                                        <button onClick={(event) => { event.stopPropagation(); setPaperOrder({ symbol: row.symbol, direction: "BUY", price: row.price }); }} className="rounded-xl border border-emerald-400/30 bg-emerald-400/10 px-2 py-1 text-[10px] font-black text-emerald-300">↑ PAPER BUY</button>
+                                        <button onClick={(event) => { event.stopPropagation(); setPaperOrder({ symbol: row.symbol, direction: "SHORT", price: row.price }); }} className="rounded-xl border border-rose-400/30 bg-rose-400/10 px-2 py-1 text-[10px] font-black text-rose-300">↓ PAPER SHORT</button>
+                                      </>
+                                    )}
                                   </div>
                                 </td>
                               </tr>
@@ -4001,20 +4031,34 @@ export default function PremiumStockIntelligence({
         </main>
       </div>
 
-      <nav className="fixed bottom-0 left-0 right-0 z-40 grid grid-cols-5 border-t border-white/10 bg-[#06101D]/95 p-2 lg:hidden">
+      <nav className="fixed bottom-0 left-0 right-0 z-40 grid grid-cols-6 border-t border-white/10 bg-[#06101D]/95 p-2 lg:hidden">
         {[
-          { item: "Home", section: "dashboard" as const },
-          { item: "Picks", section: "topPicks" as const },
-          { item: "Bear", section: "bearSignals" as const },
-          { item: "AI", section: "ai" as const },
-          { item: "Portfolio", section: "portfolio" as const }
-        ].map(({ item, section }, index) => (
+          { item: "Home", section: "dashboard" as const, icon: Home },
+          { item: "Picks", section: "topPicks" as const, icon: Target },
+          { item: "Bear", section: "bearSignals" as const, icon: TrendingDown },
+          { item: "AI", section: "ai" as const, icon: Bot },
+          { item: "Paper", section: "paperTrading" as const, icon: Zap },
+          { item: "Portfolio", section: "portfolio" as const, icon: BriefcaseBusiness }
+        ].map(({ item, section, icon: Icon }) => (
           <button key={item} onClick={() => navigate(section)} className={`flex flex-col items-center gap-1 rounded-2xl py-2 text-[11px] font-bold ${activeSection === section ? "text-[#00B7FF]" : "text-slate-400"}`}>
-            {index === 0 ? <Home size={18} /> : index === 1 ? <Target size={18} /> : index === 2 ? <TrendingDown size={18} /> : index === 3 ? <Bot size={18} /> : <BriefcaseBusiness size={18} />}
+            <Icon size={18} />
             {item}
           </button>
         ))}
       </nav>
+
+      <PaperOrderModal
+        open={Boolean(paperOrder)}
+        userId={paperTradingUserId}
+        symbol={paperOrder?.symbol || ""}
+        direction={paperOrder?.direction || "BUY"}
+        initialPrice={paperOrder?.price || 0}
+        onClose={() => setPaperOrder(null)}
+        onPlaced={() => {
+          setPaperPortfolioRefresh(value => value + 1);
+          navigate("paperTrading");
+        }}
+      />
 
       <button onClick={() => setChatOpen(true)} className="fixed bottom-20 right-5 z-50 grid h-16 w-16 place-items-center rounded-full bg-[#00B7FF] text-black shadow-[0_0_40px_rgba(0,183,255,.35)] lg:bottom-6">
         <MessageCircle size={26} />
