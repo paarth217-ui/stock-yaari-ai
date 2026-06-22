@@ -5,6 +5,8 @@ import net from "net";
 import Fuse from "fuse.js";
 import { GoogleGenAI, Type } from "@google/genai";
 import dotenv from "dotenv";
+import paperTradingRouter from "./src/routes/paperTrading";
+import { startSquareOffCron } from "./src/cron/squareOffCron";
 
 // Load environment variables
 dotenv.config();
@@ -1179,6 +1181,8 @@ function classifyIntoSections(stocks: any[], regime: MarketRegime) {
 }
 
 app.use(express.json());
+app.use("/api/paper", paperTradingRouter);
+startSquareOffCron();
 
 // Initialize Gemini Client
 const geminiApiKey = process.env.GEMINI_API_KEY || "";
