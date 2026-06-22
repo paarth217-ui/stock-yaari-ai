@@ -25,6 +25,8 @@ type Trade = {
 
 interface PaperTradingPageProps {
   userId: string;
+  sharedCash: number;
+  onSharedCashChange: (balance: number) => void;
   refreshKey?: number;
 }
 
@@ -56,7 +58,7 @@ function squareOffCountdown() {
   return [hours, minutes, remainingSeconds].map(value => String(value).padStart(2, "0")).join(":");
 }
 
-export default function PaperTradingPage({ userId, refreshKey = 0 }: PaperTradingPageProps) {
+export default function PaperTradingPage({ userId, sharedCash, onSharedCashChange, refreshKey = 0 }: PaperTradingPageProps) {
   const [portfolio, setPortfolio] = useState<Portfolio | null>(null);
   const [positions, setPositions] = useState<Position[]>([]);
   const [trades, setTrades] = useState<Trade[]>([]);
@@ -110,7 +112,7 @@ export default function PaperTradingPage({ userId, refreshKey = 0 }: PaperTradin
   const dayPnl = positions.reduce((sum, position) => sum + Number(position.unrealised_pnl || 0), 0)
     + trades.reduce((sum, trade) => sum + Number(trade.realised_pnl || 0) - Number(trade.trade_type === "SELL" || trade.trade_type === "COVER" ? 20 : 0), 0);
   const marginUsed = positions.reduce((sum, position) => sum + Number(position.margin_blocked || 0), 0);
-  const balance = Number(portfolio?.virtual_balance || 0);
+  const balance = sharedCash;
   const leverage = Number(portfolio?.leverage || 3);
   const availableMargin = Math.max(0, balance * leverage - marginUsed);
 
@@ -129,6 +131,7 @@ export default function PaperTradingPage({ userId, refreshKey = 0 }: PaperTradin
       });
       const body = await response.json();
       if (!response.ok) throw new Error(body?.error || "Exit failed");
+      onSharedCashChange(sharedCash + Number(body.marginReleased || 0) + Number(body.netRealisedPnl || 0));
       await loadPortfolio(true);
     } catch (exitError) {
       setError(exitError instanceof Error ? exitError.message : "Exit failed");
@@ -142,10 +145,11 @@ export default function PaperTradingPage({ userId, refreshKey = 0 }: PaperTradin
       const response = await fetch("/api/paper/reset", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ userId })
+        body: JSON.stringify({ userId, resetBalance: 150000 })
       });
       const body = await response.json();
       if (!response.ok) throw new Error(body?.error || "Reset failed");
+      onSharedCashChange(150000);
       setConfirmReset(false);
       await loadPortfolio(true);
     } catch (resetError) {
@@ -214,7 +218,7 @@ export default function PaperTradingPage({ userId, refreshKey = 0 }: PaperTradin
         </>
       )}
 
-      {confirmReset && <div className="fixed inset-0 z-[130] grid place-items-center bg-black/70 p-4"><div className="max-w-md rounded-2xl border border-red-400/20 bg-[#081524] p-5"><h3 className="text-lg font-black text-white">Reset paper portfolio?</h3><p className="mt-2 text-sm text-slate-400">Closes all paper positions and resets virtual balance to ₹1,00,000.</p><div className="mt-5 grid grid-cols-2 gap-3"><button onClick={() => setConfirmReset(false)} className="rounded-xl border border-white/10 py-3 text-sm text-slate-300">Cancel</button><button onClick={() => void resetPortfolio()} className="rounded-xl bg-red-400 py-3 text-sm font-black text-black">Confirm Reset</button></div></div></div>}
+      {confirmReset && <div className="fixed inset-0 z-[130] grid place-items-center bg-black/70 p-4"><div className="max-w-md rounded-2xl border border-red-400/20 bg-[#081524] p-5"><h3 className="text-lg font-black text-white">Reset paper portfolio?</h3><p className="mt-2 text-sm text-slate-400">Closes all paper positions and resets the shared paper cash balance to ₹1,50,000.</p><div className="mt-5 grid grid-cols-2 gap-3"><button onClick={() => setConfirmReset(false)} className="rounded-xl border border-white/10 py-3 text-sm text-slate-300">Cancel</button><button onClick={() => void resetPortfolio()} className="rounded-xl bg-red-400 py-3 text-sm font-black text-black">Confirm Reset</button></div></div></div>}
     </section>
   );
 }

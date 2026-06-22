@@ -41,6 +41,7 @@ interface Props {
   onOpenPaperBuy: (ticker: string, price: number) => void;
   onSellPosition?: (ticker: string, quantity: number, price: number) => void;
   onCancelLimitOrder?: (id: string) => void;
+  onPaperBalanceChange?: (balance: number) => void;
   onRefresh: () => void;
   newsData?: unknown;
   newsLoading?: boolean;
@@ -1882,6 +1883,7 @@ export default function PremiumStockIntelligence({
   onRemoveWatchlist,
   onOpenPaperBuy,
   onSellPosition,
+  onPaperBalanceChange,
   onRefresh
 }: Props) {
   const [query, setQuery] = useState("");
@@ -2543,7 +2545,7 @@ export default function PremiumStockIntelligence({
           </header>
 
           {activeSection === "paperTrading" ? (
-            <PaperTradingPage userId={paperTradingUserId} refreshKey={paperPortfolioRefresh} />
+            <PaperTradingPage userId={paperTradingUserId} sharedCash={paperBalance} onSharedCashChange={balance => onPaperBalanceChange?.(balance)} refreshKey={paperPortfolioRefresh} />
           ) : activeSection === "portfolio" ? (
             <section className="space-y-5">
               <div className="rounded-[28px] border border-white/10 bg-[#0A1728]/80 p-5 shadow-[0_26px_90px_rgba(0,0,0,.28)]">
@@ -4053,8 +4055,10 @@ export default function PremiumStockIntelligence({
         symbol={paperOrder?.symbol || ""}
         direction={paperOrder?.direction || "BUY"}
         initialPrice={paperOrder?.price || 0}
+        sharedCash={paperBalance}
         onClose={() => setPaperOrder(null)}
-        onPlaced={() => {
+        onPlaced={result => {
+          onPaperBalanceChange?.(paperBalance - Number(result.marginRequired || 0));
           setPaperPortfolioRefresh(value => value + 1);
           navigate("paperTrading");
         }}

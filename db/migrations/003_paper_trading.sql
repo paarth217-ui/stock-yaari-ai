@@ -1,7 +1,7 @@
 CREATE TABLE paper_portfolio (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   user_id UUID REFERENCES users(id),
-  virtual_balance DECIMAL DEFAULT 100000,
+  virtual_balance DECIMAL DEFAULT 150000,
   leverage DECIMAL DEFAULT 3.0,
   created_at TIMESTAMP DEFAULT NOW()
 );

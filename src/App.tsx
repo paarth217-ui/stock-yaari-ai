@@ -968,6 +968,7 @@ export default function App() {
           onOpenPaperBuy={handleOpenPaperBuy}
           onSellPosition={executeSellStock}
           onCancelLimitOrder={cancelPendingLimitOrder}
+          onPaperBalanceChange={setPaperBalance}
           onRefresh={handleMasterRefresh}
           newsData={activeNewsData}
           newsLoading={activeNewsLoading}

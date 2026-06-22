@@ -27,6 +27,13 @@ paperTradingRouter.post("/order", async (req, res) => {
     const symbol = String(req.body?.symbol || "").trim();
     const type = String(req.body?.type || "").toUpperCase() as PaperOrderType;
     const quantity = Number(req.body?.quantity);
+    const sharedCash = Number(req.body?.sharedCash);
+    if (Number.isFinite(sharedCash) && sharedCash >= 0) {
+      await getPaperTradingPool().query(
+        "UPDATE paper_portfolio SET virtual_balance = $1 WHERE user_id = $2",
+        [sharedCash, userId]
+      );
+    }
     const result = await placePaperOrder(userId, symbol, type, quantity);
     return res.status(201).json(result);
   } catch (error) {
@@ -84,9 +91,10 @@ paperTradingRouter.post("/reset", async (req, res) => {
       "UPDATE paper_positions SET status = 'CLOSED', unrealised_pnl = 0 WHERE portfolio_id = $1 AND status = 'OPEN'",
       [portfolio.id]
     );
+    const resetBalance = 150000;
     const updated = await client.query(
-      "UPDATE paper_portfolio SET virtual_balance = 100000 WHERE id = $1 RETURNING *",
-      [portfolio.id]
+      "UPDATE paper_portfolio SET virtual_balance = $1 WHERE id = $2 RETURNING *",
+      [resetBalance, portfolio.id]
     );
     await client.query("COMMIT");
     return res.json({ portfolio: updated.rows[0], openPositions: [] });

@@ -18,8 +18,9 @@ interface PaperOrderModalProps {
   symbol: string;
   direction: PaperOrderDirection;
   initialPrice?: number;
+  sharedCash: number;
   onClose: () => void;
-  onPlaced: () => void;
+  onPlaced: (result: { marginRequired?: number }) => void;
 }
 
 const money = (value: number) => `₹${value.toLocaleString("en-IN", { maximumFractionDigits: 2 })}`;
@@ -30,6 +31,7 @@ export default function PaperOrderModal({
   symbol,
   direction,
   initialPrice = 0,
+  sharedCash,
   onClose,
   onPlaced
 }: PaperOrderModalProps) {
@@ -87,7 +89,7 @@ export default function PaperOrderModal({
   const tradeValue = quantity * livePrice;
   const marginRequired = tradeValue / 3;
   const availableMargin = portfolio
-    ? Math.max(0, Number(portfolio.virtual_balance || 0) * Number(portfolio.leverage || 3) - blockedMargin)
+    ? Math.max(0, sharedCash * Number(portfolio.leverage || 3) - blockedMargin)
     : 0;
   const insufficient = marginRequired > availableMargin;
   const DirectionIcon = direction === "BUY" ? ArrowUp : ArrowDown;
@@ -100,11 +102,11 @@ export default function PaperOrderModal({
       const response = await fetch("/api/paper/order", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ userId, symbol, type: direction, quantity })
+        body: JSON.stringify({ userId, symbol, type: direction, quantity, sharedCash })
       });
       const body = await response.json();
       if (!response.ok) throw new Error(body?.error || "Paper order failed");
-      onPlaced();
+      onPlaced(body);
       onClose();
     } catch (submitError) {
       setError(submitError instanceof Error ? submitError.message : "Paper order failed");
