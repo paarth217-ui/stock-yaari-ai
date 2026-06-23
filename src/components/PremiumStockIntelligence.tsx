@@ -2535,16 +2535,20 @@ export default function PremiumStockIntelligence({
       ...(scannerData?.tables?.intradayMomentum || []).slice(0, 4),
       ...(scannerData?.tables?.weeklySwing || []).slice(0, 3)
     ];
-    const scannerAlerts = topRows.map((row, index) => ({
-      id: `scanner-${row.symbol}-${Math.round(row.finalScore ?? row.momentumScore ?? index)}`,
-      title: `${row.symbol} scanner alert`,
-      message: `${row.signalBarLabel || "Momentum"} at ${Math.round(row.signalBar ?? row.finalScore ?? 0)}%. ${row.greenSignalLevel || row.signal || "Monitor setup"}.`,
-      category: "Trading" as NotificationCategory,
-      priority: (index < 2 ? "High" : "Medium") as NotificationPriority,
-      time: now,
-      actionLabel: "Open stock",
-      ticker: row.symbol
-    }));
+    const scannerAlerts = topRows.map((row, index) => {
+      const ticker = stripExchangeSuffix(row.ticker || row.symbol || "STOCK");
+      const displayName = row.name || row.companyName || ticker;
+      return {
+        id: `scanner-${ticker}-${Math.round(row.finalScore ?? row.momentumScore ?? index)}`,
+        title: `${displayName} scanner alert`,
+        message: `${row.signalBarLabel || "Momentum"} at ${Math.round(row.signalBar ?? row.finalScore ?? 0)}%. ${row.greenSignalLevel || row.signal || "Monitor setup"}.`,
+        category: "Trading" as NotificationCategory,
+        priority: (index < 2 ? "High" : "Medium") as NotificationPriority,
+        time: now,
+        actionLabel: "Open stock",
+        ticker
+      };
+    });
     const portfolioAlerts = enrichedHoldings
       .filter(holding => Math.abs(holding.portfolioAction.pnlPct) >= 2 || holding.portfolioAction.decision === "SELL")
       .slice(0, 4)
