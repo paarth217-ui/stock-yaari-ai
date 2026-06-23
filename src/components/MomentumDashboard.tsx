@@ -551,7 +551,7 @@ export default function MomentumDashboard({
                                   <th className="py-3 px-2 text-right">Day Chg</th>
                                   <th className="py-3 px-2 text-center">RVOL Ratio</th>
                                   <th className="py-3 px-2 text-center">Breakout Probability</th>
-                                  <th className="py-3 px-3 text-center">Delivery %</th>
+                                  <th className="py-3 px-3 text-center">Accum Proxy %</th>
                                   <th className="py-3 px-2 text-center">Diagnostics</th>
                                   <th className="py-3 px-2 text-right">Intraday %</th>
                                   <th className="py-3 px-2 text-right">Swing % (5D)</th>
@@ -832,11 +832,11 @@ export default function MomentumDashboard({
                                                       <span className="text-hd-green font-bold">{stock.accumPercent ?? "68"}% Buying</span>
                                                     </div>
                                                     <div className="flex justify-between items-center bg-[#0B0F16] p-1.5 rounded">
-                                                      <span className="text-[#8492AF]">Delivery Share %:</span>
+                                                      <span className="text-[#8492AF]">Accumulation Proxy %:</span>
                                                       <span className="text-white font-extrabold">{stock.deliveryPercentage}%</span>
                                                     </div>
                                                     <div className="flex justify-between items-center bg-[#0B0F16] p-1.5 rounded">
-                                                      <span className="text-[#8492AF]">20D Avg Delivery %:</span>
+                                                      <span className="text-[#8492AF]">20D Avg Accum Proxy %:</span>
                                                       <span className="text-[#8492AF] font-bold">{stock.avgDelivery20 ?? "43"}%</span>
                                                     </div>
                                                     <div className="flex justify-between items-center bg-[#0B0F16] p-1.5 rounded">

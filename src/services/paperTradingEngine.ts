@@ -1,4 +1,5 @@
 import { Pool, PoolClient } from "pg";
+import { calculatePartialSell } from "./positionMath";
 
 export type PaperOrderType = "BUY" | "SELL" | "SHORT" | "COVER";
 
@@ -119,9 +120,8 @@ export async function placePaperOrder(userId: string, symbol: string, type: Pape
     );
     const position = positionResult.rows[0];
     if (!position) throw new Error(`No open ${expectedPositionType} position found for ${normalizedSymbol}`);
-    if (Number(position.quantity) !== quantity) {
-      throw new Error(`Closing quantity must equal the open quantity of ${position.quantity}`);
-    }
+    const ownedQuantity = Number(position.quantity);
+    const sellResult = calculatePartialSell(ownedQuantity, quantity);
 
     const entryPrice = Number(position.avg_entry_price);
     const grossRealisedPnl = expectedPositionType === "LONG"
@@ -129,12 +129,21 @@ export async function placePaperOrder(userId: string, symbol: string, type: Pape
       : (entryPrice - livePrice) * quantity;
     const brokerage = 20;
     const marginBlocked = Number(position.margin_blocked);
+    const marginReleased = marginBlocked * (sellResult.executedSellQuantity / ownedQuantity);
+    const remainingMargin = marginBlocked - marginReleased;
+
+    console.log({
+      ownedQuantity,
+      requestedSellQuantity: quantity,
+      executedSellQuantity: sellResult.executedSellQuantity,
+      remainingQuantity: sellResult.remainingQuantity
+    });
 
     await client.query(
       `UPDATE paper_positions
-       SET status = 'CLOSED', current_price = $1, unrealised_pnl = 0
-       WHERE id = $2`,
-      [livePrice, position.id]
+       SET status = $1, quantity = $2, current_price = $3, margin_blocked = $4, unrealised_pnl = 0
+       WHERE id = $5`,
+      [sellResult.remainingQuantity === 0 ? "CLOSED" : "OPEN", sellResult.remainingQuantity, livePrice, remainingMargin, position.id]
     );
     const tradeResult = await client.query(
       `INSERT INTO paper_trades
@@ -145,16 +154,16 @@ export async function placePaperOrder(userId: string, symbol: string, type: Pape
     );
     await client.query(
       "UPDATE paper_portfolio SET virtual_balance = virtual_balance + $1 WHERE id = $2",
-      [marginBlocked + grossRealisedPnl - brokerage, portfolioId]
+      [marginReleased + grossRealisedPnl - brokerage, portfolioId]
     );
     await client.query("COMMIT");
     return {
-      position: { ...position, status: "CLOSED", current_price: livePrice, unrealised_pnl: 0 },
+      position: { ...position, status: sellResult.remainingQuantity === 0 ? "CLOSED" : "OPEN", quantity: sellResult.remainingQuantity, current_price: livePrice, margin_blocked: remainingMargin, unrealised_pnl: 0 },
       trade: tradeResult.rows[0],
       livePrice,
       realisedPnl: grossRealisedPnl,
       netRealisedPnl: grossRealisedPnl - brokerage,
-      marginReleased: marginBlocked
+      marginReleased
     };
   } catch (error) {
     await client.query("ROLLBACK");

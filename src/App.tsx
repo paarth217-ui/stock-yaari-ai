@@ -10,8 +10,26 @@ import StockSearchBar from "./components/StockSearchBar";
 import PaperTradingCockpit from "./components/PaperTradingCockpit";
 import PremiumStockIntelligence from "./components/PremiumStockIntelligence";
 import { AlertTriangle, BarChart3, BriefcaseBusiness, X, Zap } from "lucide-react";
+import { calculatePartialSell } from "./services/positionMath";
 
 const INITIAL_WATCHLIST = ["HINDCOPPER.NS", "STLTECH.NS", "ADANIENT.NS", "RELIANCE.NS", "TCS.NS"];
+const INITIAL_PAPER_BALANCE = 100000;
+const INITIAL_PAPER_HOLDINGS: Holding[] = [
+  {
+    ticker: "EQUITASBNK.NS",
+    name: "EQUITASBNK",
+    quantity: 65,
+    averageBuyPrice: 75.15,
+    buyDate: new Date().toISOString().split("T")[0]
+  },
+  {
+    ticker: "ABCAPITAL.NS",
+    name: "ABCAPITAL",
+    quantity: 50,
+    averageBuyPrice: 387.5,
+    buyDate: new Date().toISOString().split("T")[0]
+  }
+];
 
 export type PendingLimitOrder = {
   id: string;
@@ -218,11 +236,13 @@ export default function App() {
   // Paper Trading Core State Setup
   const [paperBalance, setPaperBalance] = useState<number>(() => {
     const saved = localStorage.getItem("stock_yaari_paper_balance");
-    return saved ? parseFloat(saved) : 5000;
+    const parsed = saved ? parseFloat(saved) : NaN;
+    return Number.isFinite(parsed) && parsed > 5000 ? parsed : INITIAL_PAPER_BALANCE;
   });
 
   const [paperHoldings, setPaperHoldings] = useState<Holding[]>(() => {
-    return readStoredValue("stock_yaari_paper_holdings", []);
+    const saved = readStoredValue("stock_yaari_paper_holdings", INITIAL_PAPER_HOLDINGS);
+    return Array.isArray(saved) && saved.length > 0 ? saved : INITIAL_PAPER_HOLDINGS;
   });
 
   const [paperTransactions, setPaperTransactions] = useState<PaperTransaction[]>(() => {
@@ -236,7 +256,7 @@ export default function App() {
   const [paperEquityHistory, setPaperEquityHistory] = useState<EquityCurvePoint[]>(() => {
     return readStoredValue("stock_yaari_paper_equity", [{
       date: new Date().toISOString().split('T')[0], 
-      value: 5000, 
+      value: INITIAL_PAPER_BALANCE, 
       description: "Initial Account Balance" 
     }]);
   });
@@ -247,7 +267,8 @@ export default function App() {
 
   const [paperTotalCashReceived, setPaperTotalCashReceived] = useState<number>(() => {
     const saved = localStorage.getItem("stock_yaari_total_cash_received");
-    return saved ? parseFloat(saved) : 5000;
+    const parsed = saved ? parseFloat(saved) : NaN;
+    return Number.isFinite(parsed) && parsed > 5000 ? parsed : INITIAL_PAPER_BALANCE;
   });
 
   const [activeView, setActiveView] = useState<"MARKETS" | "PORTFOLIO">("MARKETS");
@@ -266,6 +287,8 @@ export default function App() {
   });
 
   const [selectedTicker, setSelectedTicker] = useState<string>("HINDCOPPER.NS");
+  const selectedTickerRef = useRef(selectedTicker);
+  const aiRequestSeqRef = useRef(0);
   const [stocksData, setStocksData] = useState<StockData[]>([]);
   const [marketSummary, setMarketSummary] = useState<MarketSummary | null>(null);
   
@@ -278,6 +301,11 @@ export default function App() {
   const [loadingAI, setLoadingAI] = useState(false);
   const [loadingNewsTicker, setLoadingNewsTicker] = useState<string | null>(null);
   const [errorStatus, setErrorStatus] = useState<string | null>(null);
+
+  useEffect(() => {
+    selectedTickerRef.current = selectedTicker;
+  }, [selectedTicker]);
+
   // Sync Paper Trading Core to localStorage
   useEffect(() => {
     localStorage.setItem("stock_yaari_paper_balance", paperBalance.toString());
@@ -332,11 +360,11 @@ export default function App() {
   };
 
   // Fetch main monitored stock statistics from Express backend
-  const fetchStocksStats = async (activeList: string[], isSilent = false) => {
+  const fetchStocksStats = async (activeList: string[], isSilent = false): Promise<boolean> => {
     if (activeList.length === 0) {
       setStocksData([]);
       setLoadingStocks(false);
-      return;
+      return true;
     }
 
     try {
@@ -353,9 +381,11 @@ export default function App() {
         const retained = prev.filter(stock => requested.has(stock.ticker) && !incoming.has(stock.ticker));
         return [...data, ...retained];
       });
+      return true;
     } catch (err) {
       console.error("Error retrieving stock details:", err);
       setErrorStatus("Failed to synchronize live stock feeds. No simulated fallback data will be used.");
+      return false;
     } finally {
       setLoadingStocks(false);
     }
@@ -418,10 +448,31 @@ export default function App() {
     }
   };
 
+  const fetchSingleStockStats = async (ticker: string): Promise<boolean> => {
+    try {
+      setLoadingStocks(true);
+      setErrorStatus(null);
+      const res = await fetch(`/api/stocks?tickers=${encodeURIComponent(ticker)}`);
+      if (!res.ok) throw new Error("Single-stock stats endpoint failed");
+      const data: StockData[] = await res.json();
+      const stock = data[0];
+      if (!stock) throw new Error(`No live stock data returned for ${ticker}`);
+      setStocksData(prev => [stock, ...prev.filter(item => item.ticker !== stock.ticker)]);
+      return true;
+    } catch (err) {
+      console.error(`Error retrieving ${ticker} detail:`, err);
+      setErrorStatus(`Failed to synchronize live detail for ${ticker}. No simulated fallback data will be used.`);
+      return false;
+    } finally {
+      setLoadingStocks(false);
+    }
+  };
+
   // Trigger Senior Quantitative Analyst report and lazy news feed in parallel
   const triggerAIAnalysis = async (ticker: string, stockOverride?: StockData) => {
     const stock = stockOverride || stocksData.find(s => s.ticker === ticker);
     if (!stock) return;
+    const requestId = ++aiRequestSeqRef.current;
 
     setLoadingAI(true);
     setLoadingNewsTicker(ticker);
@@ -430,6 +481,12 @@ export default function App() {
       fetchAnalysis(stock),
       getCachedNews(ticker)
     ]);
+
+    if (requestId !== aiRequestSeqRef.current || selectedTickerRef.current !== ticker) {
+      if (requestId === aiRequestSeqRef.current) setLoadingAI(false);
+      setLoadingNewsTicker(prev => prev === ticker ? null : prev);
+      return;
+    }
 
     const resolvedNews = newsResult.status === "fulfilled" ? newsResult.value : undefined;
     if (resolvedNews) {
@@ -505,8 +562,8 @@ export default function App() {
       setPaperLastCreditDate(todayStr);
       localStorage.setItem("stock_yaari_last_credit_date", todayStr);
       if (!localStorage.getItem("stock_yaari_total_cash_received")) {
-        setPaperTotalCashReceived(5000);
-        localStorage.setItem("stock_yaari_total_cash_received", "5000");
+        setPaperTotalCashReceived(INITIAL_PAPER_BALANCE);
+        localStorage.setItem("stock_yaari_total_cash_received", String(INITIAL_PAPER_BALANCE));
       }
     } else if (lastCredit !== todayStr) {
       const missedDates = getDatesBetween(lastCredit, todayStr);
@@ -574,7 +631,7 @@ export default function App() {
   };
 
   // Select searched/autocomplete stock helper
-  const handleSelectSearchedTicker = async (ticker: string) => {
+  const handleSelectSearchedTicker = async (ticker: string): Promise<boolean> => {
     ticker = /\.(NS|BO)$/i.test(ticker.trim()) ? ticker.trim().toUpperCase() : `${ticker.trim().toUpperCase()}.NS`;
     setSearchError(null);
     if (!searchedTickers.includes(ticker) && !watchlist.includes(ticker)) {
@@ -585,14 +642,14 @@ export default function App() {
     // Warm-fetch details immediately if not loaded in stocksData yet
     const loaded = stocksData.some(s => s.ticker === ticker);
     if (!loaded) {
-      const activeList = getQueryTickersList(watchlist, [...searchedTickers, ticker], ticker, paperHoldings);
-      await fetchStocksStats(activeList, false);
+      return await fetchSingleStockStats(ticker);
     } else {
       const selectedStock = stocksData.find(s => s.ticker === ticker);
       if (selectedStock) {
         triggerAIAnalysis(ticker, selectedStock);
       }
     }
+    return true;
   };
 
   // Addition of custom ticker format
@@ -728,7 +785,20 @@ export default function App() {
     if (targetIdx === -1) return;
 
     const holding = paperHoldings[targetIdx];
-    if (quantity > holding.quantity) return;
+    let sellResult;
+    try {
+      sellResult = calculatePartialSell(holding.quantity, quantity);
+    } catch (error) {
+      alert(error instanceof Error ? error.message : "Invalid sell quantity");
+      return;
+    }
+
+    console.log({
+      ownedQuantity: holding.quantity,
+      requestedSellQuantity: quantity,
+      executedSellQuantity: sellResult.executedSellQuantity,
+      remainingQuantity: sellResult.remainingQuantity
+    });
 
     const revenue = quantity * price;
 
@@ -752,12 +822,12 @@ export default function App() {
     setPaperHoldings(prev => {
       const updated = [...prev];
       const target = updated[targetIdx];
-      if (quantity === target.quantity) {
+      if (sellResult.remainingQuantity === 0) {
         updated.splice(targetIdx, 1);
       } else {
         updated[targetIdx] = {
           ...target,
-          quantity: target.quantity - quantity
+          quantity: sellResult.remainingQuantity
         };
       }
       return updated;
@@ -792,21 +862,21 @@ export default function App() {
     };
     const todayStr = getLocalTodayString();
 
-    setPaperBalance(5000);
-    setPaperHoldings([]);
+    setPaperBalance(INITIAL_PAPER_BALANCE);
+    setPaperHoldings(INITIAL_PAPER_HOLDINGS);
     setPaperTransactions([]);
     setPaperSignals([]);
     setPendingLimitOrders([]);
-    setPaperTotalCashReceived(5000);
+    setPaperTotalCashReceived(INITIAL_PAPER_BALANCE);
     setPaperLastCreditDate(todayStr);
     
     localStorage.setItem("stock_yaari_last_credit_date", todayStr);
-    localStorage.setItem("stock_yaari_total_cash_received", "5000");
+    localStorage.setItem("stock_yaari_total_cash_received", String(INITIAL_PAPER_BALANCE));
 
     setPaperEquityHistory([
       { 
         date: todayStr, 
-        value: 5000, 
+        value: INITIAL_PAPER_BALANCE, 
         description: "Initial Account Balance Reset" 
       }
     ]);

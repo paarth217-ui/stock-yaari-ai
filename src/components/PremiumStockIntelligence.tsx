@@ -3,13 +3,20 @@ import {
   Activity,
   BarChart3,
   Bell,
+  BellRing,
   Bot,
+  Building2,
   BriefcaseBusiness,
   ChevronRight,
+  Database,
+  FileText,
   Heart,
   Home,
+  ListPlus,
   MessageCircle,
   Newspaper,
+  PackagePlus,
+  Plus,
   Search,
   Settings,
   ShieldCheck,
@@ -17,12 +24,14 @@ import {
   Target,
   TrendingDown,
   TrendingUp,
+  UserPlus,
   X,
   Zap
 } from "lucide-react";
 import { Holding, MarketSummary, StockData } from "../types";
 import PaperOrderModal, { PaperOrderDirection } from "./paperTrading/PaperOrderModal";
 import PaperTradingPage from "../pages/PaperTrading";
+import { calculatePartialSell } from "../services/positionMath";
 
 interface Props {
   stocks: StockData[];
@@ -35,7 +44,7 @@ interface Props {
   holdings: Holding[];
   pendingLimitOrders?: Array<{ id: string; ticker: string; targetPrice: number; quantity: number; createdAt: string }>;
   stocksLatestPrices: Record<string, { currentPrice: number; name: string }>;
-  onSelectTicker: (ticker: string) => void | Promise<void>;
+  onSelectTicker: (ticker: string) => void | boolean | Promise<void | boolean>;
   onAddWatchlist: (ticker: string) => void;
   onRemoveWatchlist: (ticker: string) => void;
   onOpenPaperBuy: (ticker: string, price: number) => void;
@@ -58,9 +67,9 @@ const navItems = [
   { label: "Bear Signals", icon: TrendingDown, section: "bearSignals", badge: "NEW" },
   { label: "Watchlist", icon: Heart, section: "watchlist" },
   { label: "AI Analyst", icon: Bot, section: "ai" },
-  { label: "F&O Intelligence", icon: Activity, section: "foIntelligence" },
   { label: "Markets", icon: BarChart3, section: "markets" },
   { label: "News", icon: Newspaper, section: "news" },
+  { label: "Notifications", icon: BellRing, section: "notifications" },
   { label: "Paper Trading", icon: Zap, section: "paperTrading" },
   { label: "Portfolio", icon: BriefcaseBusiness, section: "portfolio" },
   { label: "Settings", icon: Settings, section: "settings" }
@@ -72,6 +81,45 @@ const PICKS_API_KEY = "YOUR_KEY_HERE";
 
 type TopPicksTab = "intraday" | "weekly" | "lowVol" | "breakouts";
 type WatchlistSortKey = "ticker" | "price" | "change" | "rsi";
+type NotificationCategory = "Trading" | "Portfolio" | "News" | "System" | "Risk";
+type NotificationPriority = "High" | "Medium" | "Low";
+type NotificationStatusFilter = "all" | "read" | "unread";
+
+type AppNotification = {
+  id: string;
+  title: string;
+  message: string;
+  category: NotificationCategory;
+  priority: NotificationPriority;
+  time: string;
+  actionLabel: string;
+  ticker?: string;
+};
+
+type QuickActionKey =
+  | "user"
+  | "commodity"
+  | "asset"
+  | "portfolio"
+  | "watchlist"
+  | "alert"
+  | "template"
+  | "source"
+  | "client"
+  | "role";
+
+const quickActions: Array<{ key: QuickActionKey; label: string; description: string; Icon: typeof Plus; permitted: boolean }> = [
+  { key: "user", label: "Add New User", description: "Create platform user", Icon: UserPlus, permitted: true },
+  { key: "commodity", label: "Add New Commodity", description: "Track commodity asset", Icon: PackagePlus, permitted: true },
+  { key: "asset", label: "Add New Stock / Asset", description: "Add symbol to universe", Icon: TrendingUp, permitted: true },
+  { key: "portfolio", label: "Add New Portfolio", description: "Create model portfolio", Icon: BriefcaseBusiness, permitted: true },
+  { key: "watchlist", label: "Add New Watchlist", description: "Create watchlist group", Icon: ListPlus, permitted: true },
+  { key: "alert", label: "Add New Alert Rule", description: "Trigger price or signal alert", Icon: BellRing, permitted: true },
+  { key: "template", label: "Add New Notification Template", description: "Reusable message template", Icon: FileText, permitted: true },
+  { key: "source", label: "Add New Data Source / API", description: "Connect feed placeholder", Icon: Database, permitted: true },
+  { key: "client", label: "Add New Client / Organisation", description: "Create client entity", Icon: Building2, permitted: true },
+  { key: "role", label: "Add New Role / Permission", description: "Permission profile", Icon: ShieldCheck, permitted: true }
+];
 
 function getPaperTradingUserId(): string {
   const stored = localStorage.getItem("stock_yaari_paper_user_id");
@@ -509,6 +557,111 @@ function toNseTicker(ticker: string) {
 
 function tickersMatch(left: string, right: string) {
   return left.toUpperCase() === right.toUpperCase() || stripExchangeSuffix(left) === stripExchangeSuffix(right);
+}
+
+type PortfolioAction = {
+  decision: "BUY MORE" | "HOLD" | "SELL";
+  score: number;
+  confidence: number;
+  target?: number;
+  stopLoss?: number;
+  pnlPct: number;
+  targetDistance?: number;
+  stopDistance?: number;
+  expectedUpside?: number;
+  currentRiskReward?: number;
+  risk: "Low" | "Medium" | "High" | "Unavailable";
+  reason: string;
+  trendScore: number;
+  upsideScore: number;
+  momentumScore: number;
+  riskScore: number;
+};
+
+function calculatePortfolioAction(stock: StockData | undefined, scannerStock: ScannedStock | undefined, currentPrice: number, averageBuyPrice: number): PortfolioAction {
+  const hasTrend = Boolean(stock && Number.isFinite(stock.sma20) && stock.sma20 > 0);
+  const hasRsi = Boolean(stock && Number.isFinite(stock.rsi));
+  const hasAtr = Boolean(stock && Number.isFinite(stock.atr) && Number(stock.atr) > 0);
+  const hasVolume = Boolean(stock && Number.isFinite(stock.volumeRatio));
+  const dataQuality = [hasTrend, hasRsi, hasAtr, hasVolume].filter(Boolean).length / 4;
+
+  if (!stock || dataQuality < 0.5) {
+    return {
+      decision: "HOLD", score: 0, confidence: Math.round(dataQuality * 100), risk: "Unavailable", pnlPct: ((currentPrice - averageBuyPrice) / averageBuyPrice) * 100,
+      reason: "Insufficient live indicator coverage to generate a reliable portfolio action.",
+      trendScore: 0, upsideScore: 0, momentumScore: 0, riskScore: 0
+    };
+  }
+
+  const atr = hasAtr ? Number(stock.atr) : 0;
+  const atrPct = atr > 0 ? (atr / currentPrice) * 100 : Number(stock.atrPercent || 0);
+  const target = scannerStock?.target2 || scannerStock?.targetPrice || (atr > 0 ? averageBuyPrice + atr * 3 : undefined);
+  const stopLoss = scannerStock?.stopLoss || (atr > 0 ? averageBuyPrice - atr * 1.5 : undefined);
+  const pnlPct = ((currentPrice - averageBuyPrice) / averageBuyPrice) * 100;
+  const expectedUpside = target ? ((target - currentPrice) / currentPrice) * 100 : undefined;
+  const targetDistance = expectedUpside;
+  const stopDistance = stopLoss ? ((currentPrice - stopLoss) / currentPrice) * 100 : undefined;
+  const currentRiskReward = target && stopLoss && currentPrice > stopLoss ? (target - currentPrice) / (currentPrice - stopLoss) : undefined;
+  const adx = stock.adx?.adx ?? scannerStock?.adx?.adx;
+  const aboveEma = scannerStock?.aboveEMA20 ?? (hasTrend && currentPrice > stock.sma20);
+  const aboveVwap = scannerStock?.aboveVWAP ?? (scannerStock?.vwap ? currentPrice > scannerStock.vwap : false);
+  const bullishTrend = Boolean(aboveEma && aboveVwap && stock.changePercent >= 0);
+  const volumeExpansion = stock.volumeRatio >= 1.5;
+  const extended = atr > 0 && hasTrend && currentPrice > stock.sma20 + atr * 2.5;
+
+  const trendScore = Math.max(0, Math.min(100,
+    (currentPrice > stock.sma20 ? 72 : 28) + (stock.changePercent > 0 ? 18 : -12) + (stock.macd?.histogram && stock.macd.histogram > 0 ? 10 : 0)
+  ));
+  const momentumScore = Math.max(0, Math.min(100,
+    (stock.rsi >= 55 && stock.rsi <= 72 ? 65 : stock.rsi > 72 ? 38 : stock.rsi < 45 ? 25 : 48)
+    + (stock.volumeRatio >= 1.5 ? 20 : stock.volumeRatio >= 1 ? 10 : 0)
+    + (stock.changePercent > 0 ? 15 : 0)
+  ));
+  const upsideScore = expectedUpside === undefined ? 35 : Math.max(0, Math.min(100, 45 + expectedUpside * 6));
+  const riskScore = Math.max(0, Math.min(100,
+    (atrPct > 0 && atrPct <= 2 ? 88 : atrPct <= 4 ? 65 : atrPct > 4 ? 35 : 45) - (extended ? 25 : 0)
+  ));
+  const score = Math.round(trendScore * 0.4 + upsideScore * 0.25 + momentumScore * 0.2 + riskScore * 0.15);
+  const buyMore = bullishTrend && Number(adx || 0) > 25 && volumeExpansion && stock.rsi < 75 && Number(expectedUpside || 0) > 15 && Number(currentRiskReward || 0) > 2 && !extended;
+  const sell = !bullishTrend || (stopDistance !== undefined && stopDistance <= 2) || (stock.changePercent < 0 && stock.rsi < 45);
+  const decision: PortfolioAction["decision"] = buyMore ? "BUY MORE" : sell ? "SELL" : "HOLD";
+  const risk: PortfolioAction["risk"] = riskScore >= 75 ? "Low" : riskScore >= 45 ? "Medium" : "High";
+  const confidence = Math.max(25, Math.min(96, Math.round(dataQuality * 75 + Math.abs(score - 60) * 0.35)));
+  const reason = decision === "BUY MORE"
+    ? "Trend, ADX and volume confirm strength, while remaining upside and current risk-reward support adding."
+    : decision === "SELL"
+      ? "Trend or momentum has weakened and the live risk profile no longer supports the position."
+      : stock.rsi > 72 || extended
+        ? "Momentum remains positive, but price is overheated or extended; avoid adding at this level."
+        : expectedUpside !== undefined && expectedUpside < 5
+          ? "The setup remains constructive, but ATR-based upside from the current price is limited."
+          : "Trend remains constructive, while current upside and risk support holding rather than adding.";
+
+  return { decision, score, confidence, target, stopLoss, pnlPct, targetDistance, stopDistance, expectedUpside, currentRiskReward, risk, reason, trendScore, upsideScore, momentumScore, riskScore };
+}
+
+function PortfolioActionPanel({ action }: { action: PortfolioAction }) {
+  const verdictClass = action.decision === "BUY MORE" ? "text-emerald-300 border-emerald-400/30 bg-emerald-400/10" : action.decision === "SELL" ? "text-red-300 border-red-400/30 bg-red-400/10" : "text-amber-200 border-amber-300/30 bg-amber-300/10";
+  const actionText = action.decision === "BUY MORE" ? "Add only while trend, VWAP and breakout support remain intact." : action.decision === "SELL" ? "Reduce or exit the position; do not average down." : "Hold the existing position. Add only after a fresh confirmed breakout.";
+  return (
+    <div className="col-span-2 border-t border-white/10 pt-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="text-[10px] font-black uppercase tracking-[0.2em] text-cyan-400">Portfolio Action</span>
+        <div className="flex items-center gap-2"><span className={`rounded-lg border px-2 py-1 text-xs font-black ${verdictClass}`}>{action.decision}</span><span className="text-xs text-slate-400">Confidence <strong className="text-white">{action.confidence}/100</strong></span></div>
+      </div>
+      <div className="mt-3 grid grid-cols-2 gap-2 text-[11px] sm:grid-cols-3 lg:grid-cols-6">
+        <span className="rounded-lg bg-white/[0.04] p-2 text-slate-400">Score <strong className="block text-white">{action.score}/100</strong></span>
+        <span className="rounded-lg bg-white/[0.04] p-2 text-slate-400">P&L <strong className={action.pnlPct >= 0 ? "block text-emerald-300" : "block text-red-300"}>{action.pnlPct >= 0 ? "+" : ""}{action.pnlPct.toFixed(2)}%</strong></span>
+        <span className="rounded-lg bg-white/[0.04] p-2 text-slate-400">Upside Left <strong className="block text-white">{action.expectedUpside === undefined ? "--" : `${action.expectedUpside >= 0 ? "+" : ""}${action.expectedUpside.toFixed(2)}%`}</strong></span>
+        <span className="rounded-lg bg-white/[0.04] p-2 text-slate-400">Target <strong className="block text-white">{formatPrice(action.target)}</strong></span>
+        <span className="rounded-lg bg-white/[0.04] p-2 text-slate-400">Current R:R <strong className="block text-white">{action.currentRiskReward === undefined ? "--" : `${action.currentRiskReward.toFixed(2)}:1`}</strong></span>
+        <span className="rounded-lg bg-white/[0.04] p-2 text-slate-400">Risk <strong className="block text-white">{action.risk}</strong></span>
+      </div>
+      <p className="mt-3 text-xs leading-relaxed text-slate-300"><strong className="text-slate-500">Reason: </strong>{action.reason}</p>
+      <p className="mt-1 text-xs font-bold text-cyan-200"><strong className="text-slate-500">Action: </strong>{actionText}</p>
+      <div className="mt-2 flex flex-wrap gap-2 text-[9px] font-mono text-slate-500"><span>Trend {action.trendScore}/100</span><span>Upside {action.upsideScore}/100</span><span>Momentum {action.momentumScore}/100</span><span>Risk quality {action.riskScore}/100</span></div>
+    </div>
+  );
 }
 
 function getAiScore(stock: StockData) {
@@ -1351,6 +1504,10 @@ function normalizeScannerToPick(stock: ScannedStock): CompactPickRow {
   };
 }
 
+function formatSignalBarLabel(label?: string) {
+  return label === "DELIVERY %" ? "ACCUMULATION PROXY %" : label ?? "SIGNAL";
+}
+
 function scoreForTopPickTab(row: CompactPickRow, tab: TopPicksTab) {
   if (tab === "weekly") return row.swingScore;
   if (tab === "lowVol") return row.stabilityScore;
@@ -1448,7 +1605,7 @@ function DiagnosePanel({ row }: { row: CompactPickRow }) {
           </div>
           <div className="rounded-2xl border border-white/10 bg-white/[0.04] p-2">
             <h4 className="text-xs font-black text-[#00B7FF]">Money Flow (FII/DII)</h4>
-            <p className="mt-3 text-[11px] text-slate-300">Delivery %: {row.deliveryShare !== undefined ? `${row.deliveryShare.toFixed(0)}%` : "--"}<br />Institutional flow data not available from current feed.</p>
+            <p className="mt-3 text-[11px] text-slate-300">Accumulation Proxy %: {row.deliveryShare !== undefined ? `${row.deliveryShare.toFixed(0)}%` : "--"}<br />Institutional flow data not available from current feed.</p>
           </div>
           <div className="rounded-2xl border border-white/10 bg-white/[0.04] p-2">
             <h4 className="text-xs font-black text-[#00B7FF]">Fundamental Catalyst</h4>
@@ -1784,7 +1941,7 @@ function ScannerTable({
   stocks: ScannedStock[];
   scoreLabel: string;
   scoreFor: (stock: ScannedStock) => number;
-  onSelectTicker: (ticker: string) => void | Promise<void>;
+  onSelectTicker: (ticker: string) => void | boolean | Promise<void | boolean>;
   onAddWatchlist: (ticker: string) => void;
 }) {
   return (
@@ -1926,6 +2083,36 @@ export default function PremiumStockIntelligence({
   const [paperTradingUserId] = useState(getPaperTradingUserId);
   const [paperPortfolioRefresh, setPaperPortfolioRefresh] = useState(0);
   const [paperOrder, setPaperOrder] = useState<{ symbol: string; direction: PaperOrderDirection; price: number } | null>(null);
+  const [buyChoice, setBuyChoice] = useState<{ symbol: string; price: number } | null>(null);
+  const [portfolioSellOrder, setPortfolioSellOrder] = useState<{ ticker: string; ownedQuantity: number; currentPrice: number } | null>(null);
+  const [portfolioSellQuantity, setPortfolioSellQuantity] = useState("1");
+  const [portfolioSellError, setPortfolioSellError] = useState<string | null>(null);
+  const [notificationsOpen, setNotificationsOpen] = useState(false);
+  const [notificationSearch, setNotificationSearch] = useState("");
+  const [notificationCategory, setNotificationCategory] = useState<"all" | NotificationCategory>("all");
+  const [notificationPriority, setNotificationPriority] = useState<"all" | NotificationPriority>("all");
+  const [notificationStatus, setNotificationStatus] = useState<NotificationStatusFilter>("all");
+  const [readNotificationIds, setReadNotificationIds] = useState<Set<string>>(() => {
+    try {
+      return new Set(JSON.parse(localStorage.getItem("stock_yaari_read_notifications") || "[]"));
+    } catch {
+      return new Set();
+    }
+  });
+  const [plusMenuOpen, setPlusMenuOpen] = useState(false);
+  const [quickActionSearch, setQuickActionSearch] = useState("");
+  const [activeQuickAction, setActiveQuickAction] = useState<typeof quickActions[number] | null>(null);
+  const [quickActionName, setQuickActionName] = useState("");
+  const [quickActionSuccess, setQuickActionSuccess] = useState<string | null>(null);
+
+  const markNotificationsRead = (ids: string[]) => {
+    setReadNotificationIds(prev => {
+      const next = new Set(prev);
+      ids.forEach(id => next.add(id));
+      localStorage.setItem("stock_yaari_read_notifications", JSON.stringify(Array.from(next)));
+      return next;
+    });
+  };
 
   useEffect(() => {
     const handlePopState = () => setActiveSection(window.location.pathname === "/paper-trading" ? "paperTrading" : "dashboard");
@@ -2113,9 +2300,9 @@ export default function PremiumStockIntelligence({
     : null;
   const topPicksTabs: Array<{ id: TopPicksTab; label: string; count: number }> = [
     { id: "intraday", label: "📈 Top 10 Intraday Momentum", count: 10 },
-    { id: "weekly", label: "📊 Top 10 Weekly Swing Momentum", count: 10 },
-    { id: "lowVol", label: "🔒 Top 5 Low-Vol High-Momentum", count: 5 },
-    { id: "breakouts", label: "🚀 Top 3 Emerging Breakouts", count: 3 }
+    { id: "weekly", label: "📊 Top 15 Weekly Swing Momentum", count: 15 },
+    { id: "lowVol", label: "🔒 Top 10 Low-Vol High-Momentum", count: 10 },
+    { id: "breakouts", label: "🚀 Top 10 Emerging Breakouts", count: 10 }
   ];
   const avoidVolatileStocks = scannerResults
     .filter(stock => Math.abs(stock.changePercent) > 6 || (stock.atrPercent || 0) > 4)
@@ -2322,15 +2509,76 @@ export default function PremiumStockIntelligence({
   }, [activeSection, activeTopPicksTab, compactTabRows, openCatalystSymbol]);
   const enrichedHoldings = holdings.map(holding => {
     const live = stocksLatestPrices[holding.ticker];
+    const marketStock = stocks.find(stock => tickersMatch(stock.ticker, holding.ticker));
+    const scannerStock = scannerResults.find(stock => tickersMatch(stock.ticker, holding.ticker));
     const currentPrice = live?.currentPrice || holding.averageBuyPrice;
     const value = currentPrice * holding.quantity;
     const invested = holding.averageBuyPrice * holding.quantity;
     const pnl = value - invested;
-    return { ...holding, currentPrice, value, invested, pnl, returnPct: invested > 0 ? (pnl / invested) * 100 : 0 };
+    return {
+      ...holding,
+      currentPrice,
+      value,
+      invested,
+      pnl,
+      returnPct: invested > 0 ? (pnl / invested) * 100 : 0,
+      dayChangePct: marketStock?.changePercent,
+      portfolioAction: calculatePortfolioAction(marketStock, scannerStock, currentPrice, holding.averageBuyPrice)
+    };
   });
   const portfolioValue = enrichedHoldings.reduce((sum, holding) => sum + holding.value, 0);
   const portfolioPnl = enrichedHoldings.reduce((sum, holding) => sum + holding.pnl, 0);
   const portfolioHealth = Math.max(35, Math.min(96, Math.round(72 + (portfolioPnl >= 0 ? 10 : -10) + Math.min(enrichedHoldings.length, 8))));
+  const appNotifications = useMemo<AppNotification[]>(() => {
+    const now = new Date().toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" });
+    const topRows = [
+      ...(scannerData?.tables?.intradayMomentum || []).slice(0, 4),
+      ...(scannerData?.tables?.weeklySwing || []).slice(0, 3)
+    ];
+    const scannerAlerts = topRows.map((row, index) => ({
+      id: `scanner-${row.symbol}-${Math.round(row.finalScore ?? row.momentumScore ?? index)}`,
+      title: `${row.symbol} scanner alert`,
+      message: `${row.signalBarLabel || "Momentum"} at ${Math.round(row.signalBar ?? row.finalScore ?? 0)}%. ${row.greenSignalLevel || row.signal || "Monitor setup"}.`,
+      category: "Trading" as NotificationCategory,
+      priority: (index < 2 ? "High" : "Medium") as NotificationPriority,
+      time: now,
+      actionLabel: "Open stock",
+      ticker: row.symbol
+    }));
+    const portfolioAlerts = enrichedHoldings
+      .filter(holding => Math.abs(holding.portfolioAction.pnlPct) >= 2 || holding.portfolioAction.decision === "SELL")
+      .slice(0, 4)
+      .map(holding => ({
+        id: `portfolio-${holding.ticker}-${holding.portfolioAction.decision}`,
+        title: `${stripExchangeSuffix(holding.ticker)} portfolio action`,
+        message: `${holding.portfolioAction.decision}: ${holding.portfolioAction.reason}`,
+        category: "Portfolio" as NotificationCategory,
+        priority: (holding.portfolioAction.decision === "SELL" ? "High" : "Medium") as NotificationPriority,
+        time: now,
+        actionLabel: "Review holding",
+        ticker: holding.ticker
+      }));
+    const systemAlerts: AppNotification[] = scannerError ? [{
+      id: "system-scanner-error",
+      title: "Scanner warning",
+      message: scannerError,
+      category: "System",
+      priority: "High",
+      time: now,
+      actionLabel: "Retry scan"
+    }] : [];
+    return [...systemAlerts, ...scannerAlerts, ...portfolioAlerts].slice(0, 30);
+  }, [scannerData, enrichedHoldings, scannerError]);
+  const unreadNotifications = appNotifications.filter(note => !readNotificationIds.has(note.id));
+  const visibleNotifications = appNotifications.filter(note => {
+    const queryText = notificationSearch.trim().toLowerCase();
+    const matchesSearch = !queryText || `${note.title} ${note.message} ${note.ticker || ""}`.toLowerCase().includes(queryText);
+    const matchesCategory = notificationCategory === "all" || note.category === notificationCategory;
+    const matchesPriority = notificationPriority === "all" || note.priority === notificationPriority;
+    const matchesStatus = notificationStatus === "all" || (notificationStatus === "read" ? readNotificationIds.has(note.id) : !readNotificationIds.has(note.id));
+    return matchesSearch && matchesCategory && matchesPriority && matchesStatus;
+  });
+  const permittedQuickActions = quickActions.filter(action => action.permitted && `${action.label} ${action.description}`.toLowerCase().includes(quickActionSearch.trim().toLowerCase()));
 
   const navigate = (section: DashboardSection) => {
     setActiveSection(section);
@@ -2343,8 +2591,16 @@ export default function PremiumStockIntelligence({
     const normalizedTicker = toNseTicker(ticker);
     setDetailReturnSection(activeSection === "stockDetail" ? detailReturnSection : activeSection);
     setDetailLoadError(null);
-    await onSelectTicker(normalizedTicker);
     setActiveSection("stockDetail");
+    try {
+      const loaded = await onSelectTicker(normalizedTicker);
+      if (loaded === false) {
+        setDetailLoadError(`Could not load live detail for ${stripExchangeSuffix(normalizedTicker)}.`);
+      }
+    } catch (error) {
+      console.error("Stock detail selection failed:", error);
+      setDetailLoadError(`Could not load live detail for ${stripExchangeSuffix(normalizedTicker)}.`);
+    }
   };
 
   const selectDashboardPick = async (ticker: string) => {
@@ -2539,13 +2795,126 @@ export default function PremiumStockIntelligence({
                 </div>
                 <p className="text-xs text-slate-500">{new Date(marketSummary?.timestamp || Date.now()).toLocaleString()}</p>
               </div>
-              <button className="rounded-2xl border border-white/10 bg-white/[0.04] p-3 text-slate-300"><Bell size={18} /></button>
+              <div className="relative">
+                <button onClick={() => setPlusMenuOpen(open => !open)} className="rounded-2xl border border-[#00B7FF]/30 bg-[#00B7FF]/10 p-3 text-[#00B7FF]" title="Quick add"><Plus size={18} /></button>
+              </div>
+              <div className="relative">
+                <button onClick={() => setNotificationsOpen(open => !open)} className="relative rounded-2xl border border-white/10 bg-white/[0.04] p-3 text-slate-300" title="Notifications">
+                  <Bell size={18} />
+                  {unreadNotifications.length > 0 && <span className="absolute -right-1 -top-1 grid h-5 min-w-5 place-items-center rounded-full bg-red-500 px-1 text-[10px] font-black text-white">{unreadNotifications.length}</span>}
+                </button>
+                {notificationsOpen && (
+                  <div className="absolute right-0 top-[calc(100%+10px)] z-[110] w-[min(420px,calc(100vw-28px))] rounded-2xl border border-white/10 bg-[#081524]/98 p-3 text-left shadow-[0_24px_90px_rgba(0,0,0,.65)] backdrop-blur-xl">
+                    <div className="flex items-center justify-between gap-3 border-b border-white/10 pb-3">
+                      <div>
+                        <p className="text-[10px] font-black uppercase tracking-[0.22em] text-[#00B7FF]">Notification Centre</p>
+                        <p className="text-xs text-slate-400">{unreadNotifications.length} unread alerts</p>
+                      </div>
+                      <button onClick={() => markNotificationsRead(appNotifications.map(note => note.id))} className="rounded-lg border border-white/10 px-2 py-1 text-[10px] font-bold text-slate-300">Mark as Read</button>
+                    </div>
+                    <div className="max-h-80 overflow-y-auto py-2">
+                      {appNotifications.slice(0, 6).map(note => (
+                        <button
+                          key={note.id}
+                          onClick={() => {
+                            markNotificationsRead([note.id]);
+                            if (note.ticker) void openStockDetail(note.ticker);
+                            setNotificationsOpen(false);
+                          }}
+                          className={`mb-2 w-full rounded-xl border p-3 text-left transition hover:bg-white/[0.06] ${readNotificationIds.has(note.id) ? "border-white/5 bg-white/[0.02]" : "border-[#00B7FF]/20 bg-[#00B7FF]/[0.05]"}`}
+                        >
+                          <div className="flex items-start justify-between gap-3">
+                            <strong className="text-sm text-white">{note.title}</strong>
+                            <span className={`rounded px-2 py-0.5 text-[9px] font-black ${note.priority === "High" ? "bg-red-400/15 text-red-300" : note.priority === "Medium" ? "bg-amber-400/15 text-amber-200" : "bg-slate-400/15 text-slate-300"}`}>{note.priority}</span>
+                          </div>
+                          <p className="mt-1 line-clamp-2 text-xs text-slate-400">{note.message}</p>
+                          <div className="mt-2 flex items-center justify-between text-[10px] uppercase tracking-widest text-slate-500"><span>{note.category}</span><span>{note.time}</span></div>
+                        </button>
+                      ))}
+                      {appNotifications.length === 0 && <p className="rounded-xl border border-dashed border-white/10 p-4 text-xs text-slate-500">No active notifications. Scanner alerts will appear here when real data qualifies.</p>}
+                    </div>
+                    <div className="grid grid-cols-2 gap-2 border-t border-white/10 pt-3">
+                      <button onClick={() => { setActiveSection("notifications"); setNotificationsOpen(false); }} className="rounded-xl bg-[#00B7FF] py-2 text-xs font-black text-black">View All</button>
+                      <button onClick={() => { setActiveSection("notifications"); setNotificationsOpen(false); }} className="rounded-xl border border-white/10 py-2 text-xs font-bold text-slate-300">Settings</button>
+                    </div>
+                  </div>
+                )}
+              </div>
               <button onClick={onRefresh} className="rounded-2xl bg-[#0B63CE] px-4 py-3 text-sm font-bold text-white">{loading ? "Syncing" : "Refresh"}</button>
             </div>
           </header>
 
           {activeSection === "paperTrading" ? (
             <PaperTradingPage userId={paperTradingUserId} sharedCash={paperBalance} onSharedCashChange={balance => onPaperBalanceChange?.(balance)} refreshKey={paperPortfolioRefresh} />
+          ) : activeSection === "notifications" ? (
+            <section className="space-y-5">
+              <div className="rounded-[28px] border border-white/10 bg-[#0A1728]/80 p-5 shadow-[0_26px_90px_rgba(0,0,0,.28)]">
+                <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
+                  <div>
+                    <p className="text-xs font-black uppercase tracking-widest text-[#00B7FF]">Notification & Alert Centre</p>
+                    <h2 className="mt-1 text-3xl font-black">All platform alerts</h2>
+                    <p className="mt-1 text-sm text-slate-400">In-app alerts, read status, priority filters and quick actions. SMS, WhatsApp, email and push are represented as configurable channels.</p>
+                  </div>
+                  <button onClick={() => markNotificationsRead(appNotifications.map(note => note.id))} className="rounded-2xl bg-[#00B7FF] px-4 py-3 text-sm font-black text-black">Mark All Read</button>
+                </div>
+              </div>
+
+              <div className="grid gap-3 rounded-[24px] border border-white/10 bg-[#081524] p-4 md:grid-cols-5">
+                <input value={notificationSearch} onChange={event => setNotificationSearch(event.target.value)} placeholder="Search alerts..." className="rounded-xl border border-white/10 bg-black/20 px-3 py-2 text-sm outline-none md:col-span-2" />
+                <select value={notificationCategory} onChange={event => setNotificationCategory(event.target.value as "all" | NotificationCategory)} className="rounded-xl border border-white/10 bg-[#07111f] px-3 py-2 text-sm outline-none">
+                  <option value="all">All categories</option>
+                  {(["Trading", "Portfolio", "News", "System", "Risk"] as NotificationCategory[]).map(category => <option key={category} value={category}>{category}</option>)}
+                </select>
+                <select value={notificationPriority} onChange={event => setNotificationPriority(event.target.value as "all" | NotificationPriority)} className="rounded-xl border border-white/10 bg-[#07111f] px-3 py-2 text-sm outline-none">
+                  <option value="all">All priorities</option>
+                  {(["High", "Medium", "Low"] as NotificationPriority[]).map(priority => <option key={priority} value={priority}>{priority}</option>)}
+                </select>
+                <select value={notificationStatus} onChange={event => setNotificationStatus(event.target.value as NotificationStatusFilter)} className="rounded-xl border border-white/10 bg-[#07111f] px-3 py-2 text-sm outline-none">
+                  <option value="all">All status</option>
+                  <option value="unread">Unread</option>
+                  <option value="read">Read</option>
+                </select>
+              </div>
+
+              <div className="rounded-[28px] border border-white/10 bg-[#081524] p-4">
+                <div className="mb-3 grid grid-cols-2 gap-3 md:grid-cols-4">
+                  {[
+                    ["Unread", unreadNotifications.length],
+                    ["All Alerts", appNotifications.length],
+                    ["High Priority", appNotifications.filter(note => note.priority === "High").length],
+                    ["Channels", 5]
+                  ].map(([label, value]) => (
+                    <div key={label} className="rounded-2xl border border-white/10 bg-white/[0.03] p-3">
+                      <span className="text-[10px] font-black uppercase tracking-widest text-slate-500">{label}</span>
+                      <strong className="mt-1 block text-2xl text-white">{value}</strong>
+                    </div>
+                  ))}
+                </div>
+                <div className="space-y-2">
+                  {visibleNotifications.map(note => (
+                    <div key={note.id} className={`rounded-2xl border p-4 ${readNotificationIds.has(note.id) ? "border-white/10 bg-white/[0.02]" : "border-[#00B7FF]/20 bg-[#00B7FF]/[0.05]"}`}>
+                      <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <strong className="text-white">{note.title}</strong>
+                            <span className="rounded-lg border border-white/10 px-2 py-0.5 text-[10px] text-slate-300">{note.category}</span>
+                            <span className={`rounded-lg px-2 py-0.5 text-[10px] font-black ${note.priority === "High" ? "bg-red-400/15 text-red-300" : note.priority === "Medium" ? "bg-amber-400/15 text-amber-200" : "bg-slate-400/15 text-slate-300"}`}>{note.priority}</span>
+                            {!readNotificationIds.has(note.id) && <span className="rounded-lg bg-emerald-400/15 px-2 py-0.5 text-[10px] font-black text-emerald-300">UNREAD</span>}
+                          </div>
+                          <p className="mt-2 text-sm text-slate-400">{note.message}</p>
+                          <p className="mt-1 text-[10px] uppercase tracking-widest text-slate-500">{note.time} · In-app · SMS · WhatsApp · Email · Push</p>
+                        </div>
+                        <div className="flex shrink-0 gap-2">
+                          <button onClick={() => markNotificationsRead([note.id])} className="rounded-xl border border-white/10 px-3 py-2 text-xs font-bold text-slate-300">Mark as Read</button>
+                          <button onClick={() => note.ticker ? void openStockDetail(note.ticker) : onRefresh()} className="rounded-xl bg-[#00B7FF] px-3 py-2 text-xs font-black text-black">{note.actionLabel}</button>
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                  {visibleNotifications.length === 0 && <p className="rounded-2xl border border-dashed border-white/10 p-6 text-center text-sm text-slate-500">No notifications match the selected filters.</p>}
+                </div>
+              </div>
+            </section>
           ) : activeSection === "portfolio" ? (
             <section className="space-y-5">
               <div className="rounded-[28px] border border-white/10 bg-[#0A1728]/80 p-5 shadow-[0_26px_90px_rgba(0,0,0,.28)]">
@@ -2588,23 +2957,32 @@ export default function PremiumStockIntelligence({
                   ) : (
                     <div className="space-y-3">
                       {enrichedHoldings.map(holding => (
-                        <div key={holding.ticker} className="flex flex-col gap-3 rounded-3xl border border-white/10 bg-[#081322] p-4 md:flex-row md:items-center md:justify-between">
-                          <div className="grid min-w-0 flex-1 grid-cols-2 gap-3 md:grid-cols-5">
-                            <div className="col-span-2">
-                              <strong className="text-white">{holding.ticker}</strong>
-                              <p className="truncate text-xs text-slate-400">{holding.name}</p>
-                            </div>
-                            <div><p className="text-xs text-slate-500">Qty</p><strong>{holding.quantity}</strong></div>
-                            <div><p className="text-xs text-slate-500">Value</p><strong>Rs {holding.value.toLocaleString("en-IN", { maximumFractionDigits: 2 })}</strong></div>
-                            <div><p className="text-xs text-slate-500">P&L</p><strong className={holding.pnl >= 0 ? "text-emerald-400" : "text-red-400"}>{holding.pnl >= 0 ? "+" : ""}Rs {holding.pnl.toLocaleString("en-IN", { maximumFractionDigits: 2 })}</strong></div>
+                        <div key={holding.ticker} className="grid grid-cols-[minmax(0,1fr)_auto] gap-4 rounded-2xl border border-white/10 bg-[#081322] px-5 py-4">
+                          <div className="min-w-0">
+                            <strong className="block truncate text-base font-black text-white">{stripExchangeSuffix(holding.ticker)}</strong>
+                            <p className="mt-2 text-sm text-slate-400">Invested <span className="font-mono text-slate-200">Rs {holding.invested.toLocaleString("en-IN", { maximumFractionDigits: 2 })}</span></p>
+                            <p className="mt-1 text-sm text-slate-400">Qty. <span className="font-mono text-slate-200">{holding.quantity}</span></p>
                           </div>
-                          <button
-                            type="button"
-                            onClick={() => onSellPosition?.(holding.ticker, holding.quantity, holding.currentPrice)}
-                            className="flex-shrink-0 rounded-lg border border-red-500/30 bg-red-500/20 px-3 py-1.5 text-xs font-bold text-red-400 transition-all hover:border-red-400 hover:bg-red-500/40 hover:text-red-300"
-                          >
-                            SELL
-                          </button>
+                          <div className="min-w-[190px] text-right">
+                            <strong className={`block font-mono text-base ${holding.pnl >= 0 ? "text-emerald-400" : "text-red-400"}`}>
+                              {holding.pnl >= 0 ? "+" : ""}Rs {holding.pnl.toLocaleString("en-IN", { maximumFractionDigits: 2 })} ({holding.returnPct >= 0 ? "+" : ""}{holding.returnPct.toFixed(2)}%)
+                            </strong>
+                            <p className="mt-2 text-sm text-slate-400"><span className="font-mono text-slate-200">{holding.averageBuyPrice.toLocaleString("en-IN", { maximumFractionDigits: 2 })}</span> Avg.</p>
+                            <p className="mt-1 text-sm text-slate-400">
+                              <span className="font-mono text-slate-200">{holding.currentPrice.toLocaleString("en-IN", { maximumFractionDigits: 2 })}</span>
+                              {holding.dayChangePct !== undefined && <span className={`ml-2 font-mono ${holding.dayChangePct >= 0 ? "text-emerald-400" : "text-red-400"}`}>({holding.dayChangePct >= 0 ? "+" : ""}{holding.dayChangePct.toFixed(2)}%)</span>} LTP
+                            </p>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setPortfolioSellOrder({ ticker: holding.ticker, ownedQuantity: holding.quantity, currentPrice: holding.currentPrice });
+                                setPortfolioSellQuantity("1");
+                                setPortfolioSellError(null);
+                              }}
+                              className="mt-3 rounded-lg border border-red-500/30 bg-red-500/15 px-3 py-1.5 text-[10px] font-black text-red-400 transition hover:bg-red-500/30"
+                            >SELL</button>
+                          </div>
+                          <PortfolioActionPanel action={holding.portfolioAction} />
                         </div>
                       ))}
                     </div>
@@ -2632,7 +3010,7 @@ export default function PremiumStockIntelligence({
                 </div>
               </div>
             </section>
-          ) : activeSection === "bearSignals" || activeSection === "foIntelligence" ? (
+          ) : activeSection === "bearSignals" ? (
             <section className="grid min-h-[calc(100vh-112px)] grid-cols-1 gap-2 overflow-auto xl:h-[calc(100vh-112px)] xl:grid-cols-[minmax(0,1fr)_340px] xl:overflow-hidden">
               <div className="min-h-0 space-y-2 overflow-hidden">
                 <div className="rounded-[24px] border border-rose-400/20 bg-[#081322] p-3 shadow-[0_18px_70px_rgba(0,0,0,.22)]">
@@ -2858,7 +3236,7 @@ export default function PremiumStockIntelligence({
                 </div>
               </div>
 
-              <div className={selectedTopPickRow ? "grid grid-cols-1 gap-4 xl:grid-cols-[minmax(0,3fr)_minmax(320px,2fr)]" : ""}>
+              <div className={selectedTopPickRow ? "grid grid-cols-1 gap-4 md:grid-cols-[minmax(0,3fr)_minmax(300px,2fr)]" : ""}>
                 <div className="overflow-hidden rounded-lg border border-gray-800 bg-[#0d1117]">
                 <div className="max-h-[calc(100vh-200px)] overflow-auto">
                   <table className="w-full min-w-[1320px] text-xs">
@@ -2870,7 +3248,7 @@ export default function PremiumStockIntelligence({
                         <th className="px-3 py-2 text-right">Day Chg%</th>
                         <th className="px-3 py-2 text-right">RVOL</th>
                         <th className="px-3 py-2 text-center">Signal Bar</th>
-                        <th className="px-3 py-2 text-right">Delivery%</th>
+                        <th className="px-3 py-2 text-right">Accum Proxy%</th>
                         <th className="px-3 py-2 text-right">Intraday%</th>
                         <th className="px-3 py-2 text-right">Swing% (5D)</th>
                         <th className="px-3 py-2 text-right">Entry / Target</th>
@@ -2928,7 +3306,7 @@ export default function PremiumStockIntelligence({
                                 </td>
                                 <td className="px-3 py-2">
                                   <div className="mb-1 text-xs text-gray-500">
-                                    {row.signalBarLabel ?? "SIGNAL"}
+                                    {formatSignalBarLabel(row.signalBarLabel)}
                                   </div>
                                   <div className="h-1.5 w-full rounded-full bg-gray-800">
                                     <div
@@ -2973,7 +3351,7 @@ export default function PremiumStockIntelligence({
                                     <button onClick={(event) => { event.stopPropagation(); toggleDiagnose(row); }} className="rounded-xl bg-[#00B7FF] px-2 py-1 text-[10px] font-black text-black">DIAGNOSE</button>
                                     {activeTopPicksTab === "intraday" && (
                                       <>
-                                        <button onClick={(event) => { event.stopPropagation(); setPaperOrder({ symbol: row.symbol, direction: "BUY", price: row.price }); }} className="rounded-xl border border-emerald-400/30 bg-emerald-400/10 px-2 py-1 text-[10px] font-black text-emerald-300">↑ PAPER BUY</button>
+                                        <button onClick={(event) => { event.stopPropagation(); setBuyChoice({ symbol: row.symbol, price: row.price }); }} className="rounded-xl border border-emerald-400/30 bg-emerald-400/10 px-2 py-1 text-[10px] font-black text-emerald-300">↑ BUY</button>
                                         <button onClick={(event) => { event.stopPropagation(); setPaperOrder({ symbol: row.symbol, direction: "SHORT", price: row.price }); }} className="rounded-xl border border-rose-400/30 bg-rose-400/10 px-2 py-1 text-[10px] font-black text-rose-300">↓ PAPER SHORT</button>
                                       </>
                                     )}
@@ -3033,7 +3411,7 @@ export default function PremiumStockIntelligence({
 
                   <div className="mt-4 rounded-2xl border border-white/10 bg-white/[0.04] p-3">
                     <div className="flex items-center justify-between gap-3">
-                      <span className="text-[10px] font-black uppercase tracking-widest text-slate-500">{selectedTopPickRow.signalBarLabel ?? "SIGNAL"}</span>
+                      <span className="text-[10px] font-black uppercase tracking-widest text-slate-500">{formatSignalBarLabel(selectedTopPickRow.signalBarLabel)}</span>
                       <strong className="font-mono text-sm text-white">{Math.round(selectedTopPickRow.signalBar ?? 0)}%</strong>
                     </div>
                     <div className="mt-2 h-2 rounded-full bg-gray-800">
@@ -4063,6 +4441,144 @@ export default function PremiumStockIntelligence({
           navigate("paperTrading");
         }}
       />
+
+      {buyChoice && (
+        <div className="fixed inset-0 z-[121] grid place-items-center bg-black/70 p-4 backdrop-blur-sm" role="dialog" aria-modal="true" aria-label="Choose buy type">
+          <div className="w-full max-w-lg rounded-2xl border border-white/10 bg-[#081524] p-5 shadow-[0_30px_100px_rgba(0,0,0,.7)]">
+            <div className="flex items-start justify-between gap-4 border-b border-white/10 pb-4">
+              <div>
+                <p className="text-[10px] font-black uppercase tracking-[0.24em] text-cyan-400">Choose Order Type</p>
+                <h2 className="mt-1 text-xl font-black text-white">{stripExchangeSuffix(buyChoice.symbol)} · BUY</h2>
+                <p className="mt-1 text-xs text-slate-400">Use delivery for your portfolio holdings, or intraday for 3x paper simulation.</p>
+              </div>
+              <button onClick={() => setBuyChoice(null)} className="rounded-lg border border-white/10 p-2 text-slate-400 hover:text-white" aria-label="Close"><X size={16} /></button>
+            </div>
+            <div className="mt-4 grid gap-3 sm:grid-cols-2">
+              <button
+                onClick={() => {
+                  onOpenPaperBuy(buyChoice.symbol, buyChoice.price);
+                  setBuyChoice(null);
+                }}
+                className="rounded-2xl border border-emerald-400/30 bg-emerald-400/10 p-4 text-left transition hover:bg-emerald-400/15"
+              >
+                <span className="text-[10px] font-black uppercase tracking-[0.18em] text-emerald-300">Delivery / Long-term</span>
+                <strong className="mt-2 block text-lg text-white">Buy into Portfolio</strong>
+                <span className="mt-2 block text-xs leading-5 text-slate-400">Uses your available cash and appears in Live Holdings with average buy price.</span>
+              </button>
+              <button
+                onClick={() => {
+                  setPaperOrder({ symbol: buyChoice.symbol, direction: "BUY", price: buyChoice.price });
+                  setBuyChoice(null);
+                }}
+                className="rounded-2xl border border-cyan-400/30 bg-cyan-400/10 p-4 text-left transition hover:bg-cyan-400/15"
+              >
+                <span className="text-[10px] font-black uppercase tracking-[0.18em] text-cyan-300">Intraday Paper</span>
+                <strong className="mt-2 block text-lg text-white">3x Same-day Trade</strong>
+                <span className="mt-2 block text-xs leading-5 text-slate-400">Uses the paper trading desk. Needs database route configured for live margin tracking.</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {portfolioSellOrder && (
+        <div className="fixed inset-0 z-[125] grid place-items-center bg-black/70 p-4 backdrop-blur-sm" role="dialog" aria-modal="true" aria-label="Sell holding">
+          <div className="w-full max-w-md rounded-2xl border border-red-400/20 bg-[#081524] p-5 shadow-[0_30px_100px_rgba(0,0,0,.7)]">
+            <div className="flex items-start justify-between gap-4 border-b border-white/10 pb-4">
+              <div><p className="text-[10px] font-black uppercase tracking-[0.2em] text-red-300">Sell Holding</p><h3 className="mt-1 text-xl font-black text-white">{stripExchangeSuffix(portfolioSellOrder.ticker)}</h3><p className="text-xs text-slate-400">Owned: {portfolioSellOrder.ownedQuantity} · LTP: {formatPrice(portfolioSellOrder.currentPrice)}</p></div>
+              <button onClick={() => setPortfolioSellOrder(null)} className="rounded-lg border border-white/10 p-2 text-slate-400"><X size={16} /></button>
+            </div>
+            <label className="mt-4 block text-xs font-bold text-slate-300">Quantity to sell
+              <input type="number" min={1} max={portfolioSellOrder.ownedQuantity} step={1} value={portfolioSellQuantity} onChange={event => { setPortfolioSellQuantity(event.target.value); setPortfolioSellError(null); }} className="mt-2 w-full rounded-xl border border-white/10 bg-black/20 px-3 py-3 font-mono text-white outline-none focus:border-red-400/50" />
+            </label>
+            <button onClick={() => setPortfolioSellQuantity(String(portfolioSellOrder.ownedQuantity))} className="mt-2 text-xs font-bold text-red-300">Sell all {portfolioSellOrder.ownedQuantity}</button>
+            {portfolioSellError && <p className="mt-3 rounded-xl border border-red-400/30 bg-red-400/10 p-3 text-xs text-red-300">{portfolioSellError}</p>}
+            <div className="mt-5 grid grid-cols-2 gap-3">
+              <button onClick={() => setPortfolioSellOrder(null)} className="rounded-xl border border-white/10 py-3 text-sm font-bold text-slate-300">Cancel</button>
+              <button onClick={() => {
+                try {
+                  const requested = Number(portfolioSellQuantity);
+                  const result = calculatePartialSell(portfolioSellOrder.ownedQuantity, requested);
+                  console.log({ ownedQuantity: portfolioSellOrder.ownedQuantity, requestedSellQuantity: requested, executedSellQuantity: result.executedSellQuantity, remainingQuantity: result.remainingQuantity });
+                  onSellPosition?.(portfolioSellOrder.ticker, result.executedSellQuantity, portfolioSellOrder.currentPrice);
+                  setPortfolioSellOrder(null);
+                } catch (error) {
+                  setPortfolioSellError(error instanceof Error ? error.message : "Invalid sell quantity");
+                }
+              }} className="rounded-xl bg-red-400 py-3 text-sm font-black text-black">Confirm Sell</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {plusMenuOpen && (
+        <div className="fixed bottom-40 right-5 z-[95] w-[min(360px,calc(100vw-28px))] rounded-[24px] border border-white/10 bg-[#081524]/98 p-3 shadow-[0_24px_90px_rgba(0,0,0,.65)] backdrop-blur-xl lg:bottom-28">
+          <div className="flex items-center justify-between gap-3 border-b border-white/10 pb-3">
+            <div>
+              <p className="text-[10px] font-black uppercase tracking-[0.22em] text-[#00B7FF]">Universal Add</p>
+              <p className="text-xs text-slate-400">Role-aware quick creation</p>
+            </div>
+            <button onClick={() => setPlusMenuOpen(false)} className="rounded-lg border border-white/10 p-2 text-slate-400"><X size={15} /></button>
+          </div>
+          <input value={quickActionSearch} onChange={event => setQuickActionSearch(event.target.value)} placeholder="Search action..." className="my-3 w-full rounded-xl border border-white/10 bg-black/20 px-3 py-2 text-sm outline-none" />
+          <div className="max-h-80 space-y-1 overflow-y-auto">
+            {permittedQuickActions.map(action => (
+              <button
+                key={action.key}
+                onClick={() => {
+                  setActiveQuickAction(action);
+                  setQuickActionName("");
+                  setPlusMenuOpen(false);
+                }}
+                className="flex w-full items-center gap-3 rounded-xl p-2.5 text-left transition hover:bg-white/[0.06]"
+              >
+                <span className="grid h-9 w-9 place-items-center rounded-xl bg-[#00B7FF]/10 text-[#00B7FF]"><action.Icon size={16} /></span>
+                <span className="min-w-0">
+                  <strong className="block text-sm text-white">{action.label}</strong>
+                  <span className="block truncate text-xs text-slate-400">{action.description}</span>
+                </span>
+              </button>
+            ))}
+          </div>
+          {permittedQuickActions.length === 0 && <p className="rounded-xl border border-dashed border-white/10 p-4 text-xs text-slate-500">No permitted actions match this search.</p>}
+        </div>
+      )}
+
+      {activeQuickAction && (
+        <div className="fixed inset-0 z-[126] grid place-items-center bg-black/70 p-4 backdrop-blur-sm" role="dialog" aria-modal="true" aria-label="Quick add form">
+          <div className="w-full max-w-md rounded-2xl border border-white/10 bg-[#081524] p-5 shadow-[0_30px_100px_rgba(0,0,0,.7)]">
+            <div className="flex items-start justify-between gap-4 border-b border-white/10 pb-4">
+              <div>
+                <p className="text-[10px] font-black uppercase tracking-[0.22em] text-[#00B7FF]">Quick Form</p>
+                <h3 className="mt-1 text-xl font-black text-white">{activeQuickAction.label}</h3>
+                <p className="mt-1 text-xs text-slate-400">Admin-controlled mandatory fields placeholder.</p>
+              </div>
+              <button onClick={() => setActiveQuickAction(null)} className="rounded-lg border border-white/10 p-2 text-slate-400"><X size={16} /></button>
+            </div>
+            <label className="mt-4 block text-xs font-bold text-slate-300">Name / Symbol / Identifier
+              <input value={quickActionName} onChange={event => setQuickActionName(event.target.value)} className="mt-2 w-full rounded-xl border border-white/10 bg-black/20 px-3 py-3 text-white outline-none focus:border-[#00B7FF]/50" placeholder="Enter required value..." />
+            </label>
+            <div className="mt-4 rounded-xl border border-amber-400/20 bg-amber-400/10 p-3 text-xs text-amber-100">Draft save is available for incomplete records. Backend persistence can be connected per module.</div>
+            <div className="mt-5 grid grid-cols-3 gap-2">
+              <button onClick={() => setActiveQuickAction(null)} className="rounded-xl border border-white/10 py-3 text-xs font-bold text-slate-300">Cancel</button>
+              <button onClick={() => { setQuickActionSuccess(`Draft saved for ${activeQuickAction.label}`); setActiveQuickAction(null); }} className="rounded-xl border border-[#00B7FF]/30 py-3 text-xs font-bold text-[#00B7FF]">Save Draft</button>
+              <button onClick={() => { setQuickActionSuccess(`${activeQuickAction.label} saved${quickActionName ? `: ${quickActionName}` : ""}`); setActiveQuickAction(null); setQuickActionName(""); }} className="rounded-xl bg-[#00B7FF] py-3 text-xs font-black text-black">Save</button>
+            </div>
+            <button onClick={() => { setQuickActionSuccess(`${activeQuickAction.label} saved. Add another.`); setQuickActionName(""); }} className="mt-2 w-full rounded-xl border border-emerald-400/30 py-3 text-xs font-bold text-emerald-300">Save & Add Another</button>
+          </div>
+        </div>
+      )}
+
+      {quickActionSuccess && (
+        <div className="fixed bottom-28 left-1/2 z-[130] -translate-x-1/2 rounded-2xl border border-emerald-400/20 bg-emerald-400/10 px-4 py-3 text-sm font-bold text-emerald-200 shadow-[0_20px_80px_rgba(0,0,0,.45)]">
+          {quickActionSuccess}
+          <button onClick={() => setQuickActionSuccess(null)} className="ml-3 text-emerald-50">Dismiss</button>
+        </div>
+      )}
+
+      <button onClick={() => setPlusMenuOpen(open => !open)} className="fixed bottom-40 right-5 z-50 grid h-14 w-14 place-items-center rounded-full bg-emerald-400 text-black shadow-[0_0_40px_rgba(52,211,153,.35)] lg:bottom-28" title="Universal add">
+        <Plus size={24} />
+      </button>
 
       <button onClick={() => setChatOpen(true)} className="fixed bottom-20 right-5 z-50 grid h-16 w-16 place-items-center rounded-full bg-[#00B7FF] text-black shadow-[0_0_40px_rgba(0,183,255,.35)] lg:bottom-6">
         <MessageCircle size={26} />

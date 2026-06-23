@@ -2885,10 +2885,6 @@ function buildLiveScannerTables(stocks: any[]) {
   const allScored = stocks
     .map(withIntradayConfirmations)
     .map(withIntradayBreakoutBoost);
-  console.log("allScored.length before table filters:", allScored.length);
-  if (allScored[0]) {
-    console.log("allScored sample object:", JSON.stringify(allScored[0], null, 2));
-  }
   const intradayFilter = (stock: any) => {
     const close = num(stock.close, stock.currentPrice);
     const ema20 = num(stock.ema20, stock.sma20, close);
@@ -2925,15 +2921,15 @@ function buildLiveScannerTables(stocks: any[]) {
   const weeklyAll = allScored
     .filter(swingFilter)
     .sort((a, b) => (b.expectedSwingGain || 0) - (a.expectedSwingGain || 0));
-  const weekly = uniqueBySymbol(weeklyAll, 10);
+  const weekly = uniqueBySymbol(weeklyAll, 15);
   const weeklySymbols = new Set(weekly.map(getSymbol));
   const lowVolAll = allScored
     .filter(lowVolFilter)
     .sort((a, b) => (b.deliveryPercentage || 0) - (a.deliveryPercentage || 0));
-  const lowVolUnique = lowVolAll.filter(stock => !intradaySymbols.has(getSymbol(stock)) && !weeklySymbols.has(getSymbol(stock))).slice(0, 5);
+  const lowVolUnique = lowVolAll.filter(stock => !intradaySymbols.has(getSymbol(stock)) && !weeklySymbols.has(getSymbol(stock))).slice(0, 10);
   const lowVolatility = lowVolUnique.length >= 3
     ? lowVolUnique
-    : uniqueBySymbol(lowVolAll, 5);
+    : uniqueBySymbol(lowVolAll, 10);
   const withEmergingBreakoutGate = (stock: any) => {
     const close = num(stock.close, stock.currentPrice);
     const high200Day = num(stock.high200Day, stock.fiftyTwoWeekHigh, stock.high52Week, close);
@@ -2962,32 +2958,16 @@ function buildLiveScannerTables(stocks: any[]) {
     };
   };
   const emergingFilter = (stock: any) => withEmergingBreakoutGate(stock).potentialBreakout === true;
-  console.log("Raw tab filter pass counts:", {
-    total: allScored.length,
-    intraday: allScored.filter(intradayFilter).length,
-    swing: allScored.filter(swingFilter).length,
-    lowvol: allScored.filter(lowVolFilter).length,
-    emerging: allScored.filter(emergingFilter).length
-  });
   const emergingAll = allScored
     .map(withEmergingBreakoutGate)
     .filter(stock => stock.potentialBreakout === true)
     .sort((a, b) => (b.emergingBreakoutReadiness || 0) - (a.emergingBreakoutReadiness || 0));
-  const emergingUnique = emergingAll.filter(stock => !intradaySymbols.has(getSymbol(stock)) && !weeklySymbols.has(getSymbol(stock))).slice(0, 3);
+  const emergingUnique = emergingAll.filter(stock => !intradaySymbols.has(getSymbol(stock)) && !weeklySymbols.has(getSymbol(stock))).slice(0, 10);
   const emerging = emergingUnique.length > 0
     ? emergingUnique
-    : uniqueBySymbol(emergingAll, 3);
+    : uniqueBySymbol(emergingAll, 10);
   const primarySymbols = new Set([...intradaySymbols, ...weeklySymbols]);
   const finalIntraday = uniqueBySymbol(intraday, 10);
-  console.log("Tab filter counts:", {
-    total: allScored.length,
-    minRvolIntraday: getMinRvol(2.0),
-    intradayStrict: allScored.filter(intradayFilter).length,
-    intraday: finalIntraday.length,
-    swing: weekly.length,
-    lowvol: lowVolatility.length,
-    emerging: emerging.length
-  });
 
   return {
     intradayMomentum: decorateTab(finalIntraday, "INTRADAY", stock => ({
