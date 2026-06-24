@@ -11,6 +11,7 @@ import PaperTradingCockpit from "./components/PaperTradingCockpit";
 import PremiumStockIntelligence from "./components/PremiumStockIntelligence";
 import { AlertTriangle, BarChart3, BriefcaseBusiness, X, Zap } from "lucide-react";
 import { calculatePartialSell } from "./services/positionMath";
+import { useAuth } from "./auth/AuthContext";
 
 const INITIAL_WATCHLIST = ["HINDCOPPER.NS", "STLTECH.NS", "ADANIENT.NS", "RELIANCE.NS", "TCS.NS"];
 const INITIAL_PAPER_BALANCE = 100000;
@@ -229,6 +230,7 @@ function StockSignalBar({
 }
 
 export default function App() {
+  const auth = useAuth();
   const [watchlist, setWatchlist] = useState<string[]>(() => {
     return readStoredValue("stock_yaari_watchlist", INITIAL_WATCHLIST);
   });
@@ -1018,9 +1020,19 @@ export default function App() {
     </div>
   ) : null;
 
+  const accountControls = (
+    <div className="fixed right-4 top-4 z-[90] flex max-w-[calc(100vw-2rem)] items-center gap-2 rounded-2xl border border-white/10 bg-[#08111f]/90 px-3 py-2 text-xs text-slate-300 shadow-[0_20px_60px_rgba(0,0,0,.35)] backdrop-blur">
+      <span className="hidden max-w-[180px] truncate font-bold text-white sm:inline">{auth.user?.fullName}</span>
+      {auth.user?.role === "ADMIN" && <span className="rounded-lg bg-[#00B7FF]/15 px-2 py-1 font-black text-[#00B7FF]">ADMIN</span>}
+      <button onClick={auth.logout} className="rounded-lg border border-white/10 px-2 py-1 font-bold hover:border-[#00B7FF]/50 hover:text-white">Logout</button>
+      <button onClick={auth.logoutAllDevices} className="hidden rounded-lg border border-red-400/30 px-2 py-1 font-bold text-red-300 hover:bg-red-500/10 sm:block">Logout All</button>
+    </div>
+  );
+
   if (activeView === "MARKETS") {
     return (
       <>
+        {accountControls}
         <PremiumStockIntelligence
           stocks={stocksData}
           selectedTicker={selectedTicker}
@@ -1050,6 +1062,7 @@ export default function App() {
 
   return (
     <div className="min-h-screen max-w-full bg-[#080B12] text-[#E0E0E0] flex flex-col font-sans antialiased" id="main-application-frame">
+      {accountControls}
       
       {/* 1. Global Index Header Ribbon */}
       <MarketIndicesHeader

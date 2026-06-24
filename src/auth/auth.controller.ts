@@ -1,0 +1,174 @@
+import crypto from "crypto";
+import type { Request, Response } from "express";
+import { z } from "zod";
+import {
+  loginUser,
+  logoutAllSessions,
+  logoutSession,
+  refreshSession,
+  registerUser,
+  requestPasswordReset,
+  resetPassword,
+  verifyEmail
+} from "./auth.service";
+import { requestMeta } from "./auth.middleware";
+
+const registerSchema = z.object({
+  fullName: z.string().trim().min(2).max(120),
+  email: z.string().trim().email().max(254),
+  password: z.string().min(10).max(128),
+  confirmPassword: z.string().min(10).max(128)
+}).refine(data => data.password === data.confirmPassword, {
+  message: "Passwords do not match",
+  path: ["confirmPassword"]
+});
+
+const loginSchema = z.object({
+  email: z.string().trim().email(),
+  password: z.string().min(1),
+  rememberMe: z.boolean().optional()
+});
+
+const tokenSchema = z.object({ token: z.string().min(20) });
+const forgotSchema = z.object({ email: z.string().trim().email() });
+const resetSchema = z.object({
+  token: z.string().min(20),
+  password: z.string().min(10).max(128),
+  confirmPassword: z.string().min(10).max(128)
+}).refine(data => data.password === data.confirmPassword, {
+  message: "Passwords do not match",
+  path: ["confirmPassword"]
+});
+
+function authCookieOptions(maxAgeMs?: number) {
+  return {
+    httpOnly: true,
+    secure: process.env.NODE_ENV === "production",
+    sameSite: "strict" as const,
+    path: "/",
+    ...(maxAgeMs ? { maxAge: maxAgeMs } : {})
+  };
+}
+
+function setAuthCookies(res: Response, accessToken: string, refreshToken: string, rememberMe = false) {
+  const csrfToken = crypto.randomBytes(24).toString("base64url");
+  res.cookie("stockyaari_access", accessToken, authCookieOptions(15 * 60 * 1000));
+  res.cookie("stockyaari_refresh", refreshToken, authCookieOptions(rememberMe ? 30 * 24 * 60 * 60 * 1000 : 24 * 60 * 60 * 1000));
+  res.cookie("stockyaari_csrf", csrfToken, {
+    httpOnly: false,
+    secure: process.env.NODE_ENV === "production",
+    sameSite: "strict",
+    path: "/",
+    maxAge: rememberMe ? 30 * 24 * 60 * 60 * 1000 : 24 * 60 * 60 * 1000
+  });
+  return csrfToken;
+}
+
+function clearAuthCookies(res: Response) {
+  res.clearCookie("stockyaari_access", { path: "/" });
+  res.clearCookie("stockyaari_refresh", { path: "/" });
+  res.clearCookie("stockyaari_csrf", { path: "/" });
+}
+
+function sendError(res: Response, error: unknown, status = 400) {
+  const message = error instanceof Error ? error.message : "Request failed";
+  return res.status(status).json({ error: message });
+}
+
+export async function registerController(req: Request, res: Response) {
+  try {
+    const parsed = registerSchema.parse(req.body);
+    const result = await registerUser(parsed, requestMeta(req));
+    return res.status(201).json({
+      user: result.user,
+      message: "Registration successful. Please verify your email before login.",
+      verificationToken: result.verificationToken
+    });
+  } catch (error) {
+    return sendError(res, error);
+  }
+}
+
+export async function verifyEmailController(req: Request, res: Response) {
+  try {
+    const { token } = tokenSchema.parse(req.body);
+    const user = await verifyEmail(token, requestMeta(req));
+    return res.json({ user, message: "Email verified successfully" });
+  } catch (error) {
+    return sendError(res, error);
+  }
+}
+
+export async function loginController(req: Request, res: Response) {
+  try {
+    const parsed = loginSchema.parse(req.body);
+    const session = await loginUser(parsed, requestMeta(req));
+    const csrfToken = setAuthCookies(res, session.accessToken, session.refreshToken, parsed.rememberMe === true);
+    return res.json({ user: session.user, csrfToken });
+  } catch (error) {
+    return sendError(res, error, 401);
+  }
+}
+
+export async function refreshController(req: Request, res: Response) {
+  try {
+    const refreshToken = req.cookies?.stockyaari_refresh;
+    if (!refreshToken) return res.status(401).json({ error: "Refresh token missing" });
+    const session = await refreshSession(refreshToken, requestMeta(req));
+    const csrfToken = setAuthCookies(res, session.accessToken, session.refreshToken, true);
+    return res.json({ user: session.user, csrfToken });
+  } catch (error) {
+    clearAuthCookies(res);
+    return sendError(res, error, 401);
+  }
+}
+
+export async function logoutController(req: Request, res: Response) {
+  try {
+    await logoutSession(req.cookies?.stockyaari_refresh, req.user?.id, requestMeta(req));
+    clearAuthCookies(res);
+    return res.json({ ok: true });
+  } catch (error) {
+    clearAuthCookies(res);
+    return sendError(res, error);
+  }
+}
+
+export async function logoutAllController(req: Request, res: Response) {
+  try {
+    if (!req.user) return res.status(401).json({ error: "Authentication required" });
+    await logoutAllSessions(req.user.id, requestMeta(req));
+    clearAuthCookies(res);
+    return res.json({ ok: true });
+  } catch (error) {
+    return sendError(res, error);
+  }
+}
+
+export async function meController(req: Request, res: Response) {
+  return res.json({ user: req.user });
+}
+
+export async function forgotPasswordController(req: Request, res: Response) {
+  try {
+    const { email } = forgotSchema.parse(req.body);
+    const result = await requestPasswordReset(email, requestMeta(req));
+    return res.json({
+      message: "If that email exists, a password reset link has been sent.",
+      resetToken: result.resetToken
+    });
+  } catch (error) {
+    return sendError(res, error);
+  }
+}
+
+export async function resetPasswordController(req: Request, res: Response) {
+  try {
+    const parsed = resetSchema.parse(req.body);
+    await resetPassword(parsed.token, parsed.password, requestMeta(req));
+    clearAuthCookies(res);
+    return res.json({ message: "Password reset successful. Please log in again." });
+  } catch (error) {
+    return sendError(res, error);
+  }
+}

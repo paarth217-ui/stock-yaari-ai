@@ -5,6 +5,13 @@ import net from "net";
 import Fuse from "fuse.js";
 import { GoogleGenAI, Type } from "@google/genai";
 import dotenv from "dotenv";
+import cookieParser from "cookie-parser";
+import helmet from "helmet";
+import authRouter from "./src/auth/auth.routes";
+import adminRouter from "./src/admin/admin.routes";
+import portfolioRouter from "./src/portfolio/portfolio.routes";
+import transactionsRouter from "./src/transactions/transactions.routes";
+import watchlistRouter from "./src/watchlist/watchlist.routes";
 import paperTradingRouter from "./src/routes/paperTrading";
 import { startSquareOffCron } from "./src/cron/squareOffCron";
 
@@ -1180,7 +1187,18 @@ function classifyIntoSections(stocks: any[], regime: MarketRegime) {
   };
 }
 
-app.use(express.json());
+app.set("trust proxy", 1);
+app.use(helmet({
+  contentSecurityPolicy: false,
+  crossOriginEmbedderPolicy: false
+}));
+app.use(cookieParser());
+app.use(express.json({ limit: "1mb" }));
+app.use("/api/auth", authRouter);
+app.use("/api/admin", adminRouter);
+app.use("/api/portfolio", portfolioRouter);
+app.use("/api/watchlist", watchlistRouter);
+app.use("/api/transactions", transactionsRouter);
 app.use("/api/paper", paperTradingRouter);
 startSquareOffCron();
 
