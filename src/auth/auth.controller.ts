@@ -92,10 +92,15 @@ export async function registerController(req: Request, res: Response) {
   try {
     const parsed = registerSchema.parse(req.body);
     const result = await registerUser(parsed, requestMeta(req));
-    return res.status(201).json({
+    const payload: { user: typeof result.user; message: string; verificationToken?: string } = {
       user: result.user,
-      message: "Registration successful. Please verify your email before login.",
-      verificationToken: result.verificationToken
+      message: "Registration successful. Please verify your email before login."
+    };
+    if (process.env.NODE_ENV !== "production") {
+      payload.verificationToken = result.verificationToken;
+    }
+    return res.status(201).json({
+      ...payload
     });
   } catch (error) {
     return sendError(res, error);
