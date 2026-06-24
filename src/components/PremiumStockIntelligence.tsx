@@ -30,7 +30,7 @@ import {
 } from "lucide-react";
 import { Holding, MarketSummary, StockData } from "../types";
 import PaperOrderModal, { PaperOrderDirection } from "./paperTrading/PaperOrderModal";
-import PaperTradingPage from "../pages/PaperTrading";
+import PaperTradingPage, { PaperUiPosition, PaperUiTrade } from "../pages/PaperTrading";
 import { calculatePartialSell } from "../services/positionMath";
 
 interface Props {
@@ -2084,6 +2084,60 @@ export default function PremiumStockIntelligence({
   const [paperPortfolioRefresh, setPaperPortfolioRefresh] = useState(0);
   const [paperOrder, setPaperOrder] = useState<{ symbol: string; direction: PaperOrderDirection; price: number } | null>(null);
   const [buyChoice, setBuyChoice] = useState<{ symbol: string; price: number } | null>(null);
+  const [localPaperPositions, setLocalPaperPositions] = useState<PaperUiPosition[]>([]);
+  const [localPaperTrades, setLocalPaperTrades] = useState<PaperUiTrade[]>([]);
+
+  const recordLocalPaperOrder = (order: { symbol: string; direction: PaperOrderDirection; quantity: number; price: number; marginRequired: number }) => {
+    const positionType = order.direction === "BUY" ? "LONG" : "SHORT";
+    const now = new Date().toISOString();
+    const id = `local-${Date.now()}-${order.symbol}`;
+    setLocalPaperPositions(prev => [
+      {
+        id,
+        symbol: stripExchangeSuffix(order.symbol),
+        position_type: positionType,
+        quantity: order.quantity,
+        avg_entry_price: order.price,
+        current_price: order.price,
+        unrealised_pnl: 0,
+        margin_blocked: order.marginRequired
+      },
+      ...prev
+    ]);
+    setLocalPaperTrades(prev => [
+      {
+        id: `trade-${id}`,
+        symbol: stripExchangeSuffix(order.symbol),
+        trade_type: order.direction,
+        quantity: order.quantity,
+        price: order.price,
+        realised_pnl: 0,
+        auto_squared_off: false,
+        created_at: now
+      },
+      ...prev
+    ]);
+  };
+
+  const exitLocalPaperPosition = (position: PaperUiPosition) => {
+    const marginReleased = Number(position.margin_blocked || 0);
+    const exitType = position.position_type === "LONG" ? "SELL" : "COVER";
+    onPaperBalanceChange?.(paperBalance + marginReleased);
+    setLocalPaperPositions(prev => prev.filter(item => item.id !== position.id));
+    setLocalPaperTrades(prev => [
+      {
+        id: `trade-exit-${Date.now()}-${position.symbol}`,
+        symbol: position.symbol,
+        trade_type: exitType,
+        quantity: Number(position.quantity),
+        price: Number(position.current_price || position.avg_entry_price),
+        realised_pnl: Number(position.unrealised_pnl || 0),
+        auto_squared_off: false,
+        created_at: new Date().toISOString()
+      },
+      ...prev
+    ]);
+  };
   const [portfolioSellOrder, setPortfolioSellOrder] = useState<{ ticker: string; ownedQuantity: number; currentPrice: number } | null>(null);
   const [portfolioSellQuantity, setPortfolioSellQuantity] = useState("1");
   const [portfolioSellError, setPortfolioSellError] = useState<string | null>(null);
@@ -2849,7 +2903,15 @@ export default function PremiumStockIntelligence({
           </header>
 
           {activeSection === "paperTrading" ? (
-            <PaperTradingPage userId={paperTradingUserId} sharedCash={paperBalance} onSharedCashChange={balance => onPaperBalanceChange?.(balance)} refreshKey={paperPortfolioRefresh} />
+            <PaperTradingPage
+              userId={paperTradingUserId}
+              sharedCash={paperBalance}
+              onSharedCashChange={balance => onPaperBalanceChange?.(balance)}
+              refreshKey={paperPortfolioRefresh}
+              localPositions={localPaperPositions}
+              localTrades={localPaperTrades}
+              onLocalExit={exitLocalPaperPosition}
+            />
           ) : activeSection === "notifications" ? (
             <section className="space-y-5">
               <div className="rounded-[28px] border border-white/10 bg-[#0A1728]/80 p-5 shadow-[0_26px_90px_rgba(0,0,0,.28)]">
@@ -4001,7 +4063,7 @@ export default function PremiumStockIntelligence({
                     <div className="trade-plan-row rounded-2xl bg-white/[0.04] px-3 py-2"><span className="text-slate-400">Risk Reward</span><strong>{dashboardFocusPlan?.rr || dashboardFocusPick.riskReward || "--"}</strong></div>
                     <div className="trade-plan-row rounded-2xl bg-white/[0.04] px-3 py-2"><span className="text-slate-400">Holding Period</span><strong>{dashboardFocusPlan?.holdingPeriod || "Swing"}</strong></div>
                   </div>
-                  <button onClick={() => onOpenPaperBuy(dashboardFocusPick.ticker, dashboardFocusStock?.currentPrice || dashboardFocusPick.currentPrice)} className="mt-3 flex w-full items-center justify-center gap-2 rounded-2xl bg-emerald-500 py-3 text-sm font-black text-black">
+                  <button onClick={() => setBuyChoice({ symbol: dashboardFocusPick.ticker, price: dashboardFocusStock?.currentPrice || dashboardFocusPick.currentPrice })} className="mt-3 flex w-full items-center justify-center gap-2 rounded-2xl bg-emerald-500 py-3 text-sm font-black text-black">
                     <Zap size={16} /> Execute Paper Buy
                   </button>
                 </div>
@@ -4365,7 +4427,7 @@ export default function PremiumStockIntelligence({
                     <div className="trade-plan-row rounded-2xl bg-white/[0.04] px-3 py-2"><span className="text-slate-400">ATR Used</span><strong>{formatPrice(activeDetailPlan?.atr, activeStock.currency)}</strong></div>
                     <div className="trade-plan-row rounded-2xl bg-white/[0.04] px-3 py-2"><span className="text-slate-400">Holding Period</span><strong>{activeDetailPlan?.holdingPeriod || "Swing"}</strong></div>
                   </div>
-                  <button onClick={() => onOpenPaperBuy(activeStock.ticker, activeStock.currentPrice)} className="mt-5 flex w-full items-center justify-center gap-2 rounded-2xl bg-emerald-500 py-3 text-sm font-black text-black">
+                  <button onClick={() => setBuyChoice({ symbol: activeStock.ticker, price: activeStock.currentPrice })} className="mt-5 flex w-full items-center justify-center gap-2 rounded-2xl bg-emerald-500 py-3 text-sm font-black text-black">
                     <Zap size={16} /> Execute Paper Buy
                   </button>
                 </div>
@@ -4440,6 +4502,7 @@ export default function PremiumStockIntelligence({
         sharedCash={paperBalance}
         onClose={() => setPaperOrder(null)}
         onPlaced={result => {
+          if (result.localPosition) recordLocalPaperOrder(result.localPosition);
           onPaperBalanceChange?.(paperBalance - Number(result.marginRequired || 0));
           setPaperPortfolioRefresh(value => value + 1);
           navigate("paperTrading");
@@ -4478,7 +4541,7 @@ export default function PremiumStockIntelligence({
               >
                 <span className="text-[10px] font-black uppercase tracking-[0.18em] text-cyan-300">Intraday Paper</span>
                 <strong className="mt-2 block text-lg text-white">3x Same-day Trade</strong>
-                <span className="mt-2 block text-xs leading-5 text-slate-400">Uses the paper trading desk. Needs database route configured for live margin tracking.</span>
+                <span className="mt-2 block text-xs leading-5 text-slate-400">Uses the paper trading desk with shared cash and local fallback if the database route is unavailable.</span>
               </button>
             </div>
           </div>

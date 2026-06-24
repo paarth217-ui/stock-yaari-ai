@@ -71,8 +71,21 @@ function clearAuthCookies(res: Response) {
 }
 
 function sendError(res: Response, error: unknown, status = 400) {
+  if (error instanceof z.ZodError) {
+    const firstIssue = error.issues[0];
+    const field = firstIssue?.path?.join(".");
+    const message = field ? `${field}: ${firstIssue.message}` : firstIssue?.message || "Invalid request";
+    return res.status(400).json({ error: message });
+  }
+
   const message = error instanceof Error ? error.message : "Request failed";
-  return res.status(status).json({ error: message });
+  const lowerMessage = message.toLowerCase();
+  const inferredStatus =
+    lowerMessage.includes("already registered") ? 409 :
+    lowerMessage.includes("database_url") || lowerMessage.includes("database connection") ? 503 :
+    lowerMessage.includes("invalid") || lowerMessage.includes("expired") ? 400 :
+    status;
+  return res.status(inferredStatus).json({ error: message });
 }
 
 export async function registerController(req: Request, res: Response) {

@@ -31,8 +31,14 @@ function readCookie(name: string): string {
 }
 
 async function parseJsonResponse<T>(response: Response): Promise<T> {
-  const payload = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(payload.error || "Authentication request failed");
+  const contentType = response.headers.get("content-type") || "";
+  const payload = (contentType.includes("application/json")
+    ? await response.json().catch(() => ({}))
+    : { error: await response.text().catch(() => "") }) as { error?: string; message?: string };
+  if (!response.ok) {
+    const errorMessage = payload.error || payload.message || `Authentication request failed (${response.status})`;
+    throw new Error(errorMessage);
+  }
   return payload as T;
 }
 

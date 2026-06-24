@@ -1,4 +1,5 @@
 import bcrypt from "bcryptjs";
+import crypto from "crypto";
 import type { PoolClient } from "pg";
 import { getDbPool, withTransaction } from "../db/pool";
 import type { AuthRole, AuthUser, ClientRequestMeta } from "../types/auth";
@@ -13,6 +14,7 @@ import {
 
 const BCRYPT_ROUNDS = 12;
 const STARTING_BALANCE = 100000;
+const useDevAuthStore = () => !process.env.DATABASE_URL && process.env.NODE_ENV !== "production";
 
 type UserRow = {
   id: string;
@@ -21,6 +23,15 @@ type UserRow = {
   role: AuthRole;
   is_verified: boolean;
 };
+
+type DevUserRow = UserRow & { password_hash: string; created_at: Date; last_login?: Date };
+type DevTokenRow = { userId: string; tokenHash: string; expiresAt: Date; consumedAt?: Date; revokedAt?: Date };
+
+const devUsers = new Map<string, DevUserRow>();
+const devUsersByEmail = new Map<string, string>();
+const devVerificationTokens = new Map<string, DevTokenRow>();
+const devPasswordResetTokens = new Map<string, DevTokenRow>();
+const devRefreshTokens = new Map<string, DevTokenRow>();
 
 function toAuthUser(row: UserRow): AuthUser {
   return {
@@ -74,7 +85,43 @@ async function sendAuthEmail(kind: "verification" | "reset", email: string, toke
   console.log(`[AUTH] ${kind} email queued for ${email}. Configure SMTP sender integration to deliver: ${url}`);
 }
 
+async function devRegisterUser(input: { fullName: string; email: string; password: string }) {
+  const email = input.email.trim().toLowerCase();
+  if (devUsersByEmail.has(email)) throw new Error("Email is already registered");
+  const user: DevUserRow = {
+    id: crypto.randomUUID(),
+    full_name: input.fullName.trim(),
+    email,
+    password_hash: await bcrypt.hash(input.password, BCRYPT_ROUNDS),
+    role: "USER",
+    is_verified: false,
+    created_at: new Date()
+  };
+  devUsers.set(user.id, user);
+  devUsersByEmail.set(email, user.id);
+  const verificationToken = randomToken();
+  devVerificationTokens.set(tokenHash(verificationToken), {
+    userId: user.id,
+    tokenHash: tokenHash(verificationToken),
+    expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000)
+  });
+  await sendAuthEmail("verification", user.email, verificationToken);
+  return { user: toAuthUser(user), verificationToken };
+}
+
+function devConsumeToken(store: Map<string, DevTokenRow>, token: string) {
+  const hashed = tokenHash(token);
+  const row = store.get(hashed);
+  if (!row || row.consumedAt || row.revokedAt || row.expiresAt <= new Date()) return null;
+  row.consumedAt = new Date();
+  return row;
+}
+
 export async function registerUser(input: { fullName: string; email: string; password: string }, meta: ClientRequestMeta) {
+  if (useDevAuthStore()) {
+    console.warn("[AUTH] DATABASE_URL not configured. Using in-memory development auth store.");
+    return devRegisterUser(input);
+  }
   const email = input.email.trim().toLowerCase();
   const passwordHash = await bcrypt.hash(input.password, BCRYPT_ROUNDS);
 
@@ -107,6 +154,14 @@ export async function registerUser(input: { fullName: string; email: string; pas
 }
 
 export async function verifyEmail(token: string, meta: ClientRequestMeta) {
+  if (useDevAuthStore()) {
+    const row = devConsumeToken(devVerificationTokens, token);
+    if (!row) throw new Error("Verification link is invalid or expired");
+    const user = devUsers.get(row.userId);
+    if (!user) throw new Error("User not found");
+    user.is_verified = true;
+    return toAuthUser(user);
+  }
   return withTransaction(async client => {
     const hashed = tokenHash(token);
     const tokenResult = await client.query(
@@ -133,6 +188,21 @@ export async function verifyEmail(token: string, meta: ClientRequestMeta) {
 
 export async function loginUser(input: { email: string; password: string }, meta: ClientRequestMeta) {
   const email = input.email.trim().toLowerCase();
+  if (useDevAuthStore()) {
+    const userId = devUsersByEmail.get(email);
+    const row = userId ? devUsers.get(userId) : null;
+    if (!row || !(await bcrypt.compare(input.password, row.password_hash))) throw new Error("Invalid email or password");
+    if (!row.is_verified) throw new Error("Please verify your email before logging in");
+    row.last_login = new Date();
+    const user = toAuthUser(row);
+    const refreshToken = signRefreshToken({ id: user.id, email: user.email, role: user.role });
+    devRefreshTokens.set(tokenHash(refreshToken), {
+      userId: user.id,
+      tokenHash: tokenHash(refreshToken),
+      expiresAt: refreshExpiryDate()
+    });
+    return { user, accessToken: signAccessToken(user), refreshToken };
+  }
   return withTransaction(async client => {
     const result = await client.query<UserRow & { password_hash: string }>(
       "SELECT id, full_name, email, password_hash, role, is_verified FROM users WHERE email = $1",
@@ -161,6 +231,22 @@ export async function loginUser(input: { email: string; password: string }, meta
 
 export async function refreshSession(refreshToken: string, meta: ClientRequestMeta) {
   const payload = verifyRefreshToken(refreshToken);
+  if (useDevAuthStore()) {
+    const hashed = tokenHash(refreshToken);
+    const existing = devRefreshTokens.get(hashed);
+    if (!existing || existing.revokedAt || existing.expiresAt <= new Date()) throw new Error("Refresh token is invalid or expired");
+    const row = devUsers.get(payload.sub);
+    if (!row || !row.is_verified) throw new Error("User session is no longer valid");
+    existing.revokedAt = new Date();
+    const user = toAuthUser(row);
+    const nextRefreshToken = signRefreshToken({ id: user.id, email: user.email, role: user.role });
+    devRefreshTokens.set(tokenHash(nextRefreshToken), {
+      userId: user.id,
+      tokenHash: tokenHash(nextRefreshToken),
+      expiresAt: refreshExpiryDate()
+    });
+    return { user, accessToken: signAccessToken(user), refreshToken: nextRefreshToken };
+  }
   return withTransaction(async client => {
     const existing = await client.query(
       `SELECT id FROM refresh_tokens
@@ -189,6 +275,13 @@ export async function refreshSession(refreshToken: string, meta: ClientRequestMe
 }
 
 export async function logoutSession(refreshToken: string | undefined, userId: string | undefined, meta: ClientRequestMeta) {
+  if (useDevAuthStore()) {
+    if (refreshToken) {
+      const row = devRefreshTokens.get(tokenHash(refreshToken));
+      if (row) row.revokedAt = new Date();
+    }
+    return;
+  }
   if (!refreshToken && !userId) return;
   await withTransaction(async client => {
     if (refreshToken) {
@@ -199,6 +292,12 @@ export async function logoutSession(refreshToken: string | undefined, userId: st
 }
 
 export async function logoutAllSessions(userId: string, meta: ClientRequestMeta) {
+  if (useDevAuthStore()) {
+    for (const row of devRefreshTokens.values()) {
+      if (row.userId === userId) row.revokedAt = new Date();
+    }
+    return;
+  }
   await withTransaction(async client => {
     await client.query("UPDATE refresh_tokens SET revoked_at = NOW() WHERE user_id = $1 AND revoked_at IS NULL", [userId]);
     await logActivity(client, userId, "LOGOUT_ALL", meta);
@@ -207,6 +306,18 @@ export async function logoutAllSessions(userId: string, meta: ClientRequestMeta)
 
 export async function requestPasswordReset(emailInput: string, meta: ClientRequestMeta) {
   const email = emailInput.trim().toLowerCase();
+  if (useDevAuthStore()) {
+    const userId = devUsersByEmail.get(email);
+    if (!userId) return { accepted: true };
+    const token = randomToken();
+    devPasswordResetTokens.set(tokenHash(token), {
+      userId,
+      tokenHash: tokenHash(token),
+      expiresAt: new Date(Date.now() + 60 * 60 * 1000)
+    });
+    await sendAuthEmail("reset", email, token);
+    return { accepted: true, resetToken: token };
+  }
   const pool = getDbPool();
   const userResult = await pool.query<UserRow>("SELECT id, full_name, email, role, is_verified FROM users WHERE email = $1", [email]);
   const user = userResult.rows[0];
@@ -229,6 +340,17 @@ export async function requestPasswordReset(emailInput: string, meta: ClientReque
 }
 
 export async function resetPassword(token: string, nextPassword: string, meta: ClientRequestMeta) {
+  if (useDevAuthStore()) {
+    const row = devConsumeToken(devPasswordResetTokens, token);
+    if (!row) throw new Error("Password reset link is invalid or expired");
+    const user = devUsers.get(row.userId);
+    if (!user) throw new Error("User not found");
+    user.password_hash = await bcrypt.hash(nextPassword, BCRYPT_ROUNDS);
+    for (const refreshRow of devRefreshTokens.values()) {
+      if (refreshRow.userId === user.id) refreshRow.revokedAt = new Date();
+    }
+    return { success: true };
+  }
   const hashedToken = tokenHash(token);
   const passwordHash = await bcrypt.hash(nextPassword, BCRYPT_ROUNDS);
   return withTransaction(async client => {
@@ -250,6 +372,10 @@ export async function resetPassword(token: string, nextPassword: string, meta: C
 }
 
 export async function getUserById(userId: string): Promise<AuthUser | null> {
+  if (useDevAuthStore()) {
+    const user = devUsers.get(userId);
+    return user ? toAuthUser(user) : null;
+  }
   const result = await getDbPool().query<UserRow>(
     "SELECT id, full_name, email, role, is_verified FROM users WHERE id = $1",
     [userId]

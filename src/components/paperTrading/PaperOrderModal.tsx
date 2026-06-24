@@ -20,7 +20,16 @@ interface PaperOrderModalProps {
   initialPrice?: number;
   sharedCash: number;
   onClose: () => void;
-  onPlaced: (result: { marginRequired?: number }) => void;
+  onPlaced: (result: {
+    marginRequired?: number;
+    localPosition?: {
+      symbol: string;
+      direction: PaperOrderDirection;
+      quantity: number;
+      price: number;
+      marginRequired: number;
+    };
+  }) => void;
 }
 
 const money = (value: number) => `₹${value.toLocaleString("en-IN", { maximumFractionDigits: 2 })}`;
@@ -60,17 +69,17 @@ export default function PaperOrderModal({
         const body = await response.json();
         if (!response.ok) throw new Error(body?.error || "Paper portfolio unavailable");
         return body as { portfolio: PortfolioSnapshot; openPositions: OpenPosition[] };
-      })
+      }).catch(() => null)
     ])
       .then(([price, snapshot]) => {
         if (cancelled) return;
         if (!Number.isFinite(price) || price <= 0) throw new Error("Live price unavailable");
-        const blocked = (snapshot.openPositions || []).reduce((sum, position) => sum + Number(position.margin_blocked || 0), 0);
-        const balance = Number(snapshot.portfolio.virtual_balance || 0);
-        const leverage = Number(snapshot.portfolio.leverage || 3);
+        const blocked = (snapshot?.openPositions || []).reduce((sum, position) => sum + Number(position.margin_blocked || 0), 0);
+        const balance = Number(snapshot?.portfolio?.virtual_balance || sharedCash);
+        const leverage = Number(snapshot?.portfolio?.leverage || 3);
         const available = Math.max(0, balance * leverage - blocked);
         setLivePrice(price);
-        setPortfolio(snapshot.portfolio);
+        setPortfolio(snapshot?.portfolio || { virtual_balance: sharedCash, leverage: 3 });
         setBlockedMargin(blocked);
         setQuantity(Math.max(1, Math.floor(available / price)));
       })
@@ -90,7 +99,7 @@ export default function PaperOrderModal({
   const marginRequired = tradeValue / 3;
   const availableMargin = portfolio
     ? Math.max(0, sharedCash * Number(portfolio.leverage || 3) - blockedMargin)
-    : 0;
+    : Math.max(0, sharedCash * 3 - blockedMargin);
   const insufficient = marginRequired > availableMargin;
   const DirectionIcon = direction === "BUY" ? ArrowUp : ArrowDown;
 
@@ -104,8 +113,25 @@ export default function PaperOrderModal({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ userId, symbol, type: direction, quantity, sharedCash })
       });
-      const body = await response.json();
-      if (!response.ok) throw new Error(body?.error || "Paper order failed");
+      const body = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        const message = body?.error || "Paper order failed";
+        if (String(message).includes("DATABASE_URL")) {
+          onPlaced({
+            marginRequired,
+            localPosition: {
+              symbol,
+              direction,
+              quantity,
+              price: livePrice,
+              marginRequired
+            }
+          });
+          onClose();
+          return;
+        }
+        throw new Error(message);
+      }
       onPlaced(body);
       onClose();
     } catch (submitError) {
@@ -160,7 +186,7 @@ export default function PaperOrderModal({
               <button onClick={onClose} className="rounded-xl border border-white/10 py-3 text-sm font-bold text-slate-300">Cancel</button>
               <button
                 onClick={confirmOrder}
-                disabled={insufficient || submitting || !portfolio || livePrice <= 0}
+                disabled={insufficient || submitting || livePrice <= 0}
                 className={`rounded-xl py-3 text-sm font-black text-black disabled:cursor-not-allowed disabled:opacity-40 ${direction === "BUY" ? "bg-emerald-400" : "bg-rose-400"}`}
               >
                 {submitting ? "Placing..." : "Confirm Paper Trade"}

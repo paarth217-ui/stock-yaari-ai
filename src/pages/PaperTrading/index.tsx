@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { Clock3, LoaderCircle, RefreshCw, RotateCcw, WalletCards } from "lucide-react";
 
 type Portfolio = { id: string; virtual_balance: string | number; leverage: string | number };
-type Position = {
+export type PaperUiPosition = {
   id: string;
   symbol: string;
   position_type: "LONG" | "SHORT";
@@ -12,7 +12,7 @@ type Position = {
   unrealised_pnl: string | number;
   margin_blocked: string | number;
 };
-type Trade = {
+export type PaperUiTrade = {
   id: string;
   symbol: string;
   trade_type: "BUY" | "SELL" | "SHORT" | "COVER";
@@ -28,6 +28,9 @@ interface PaperTradingPageProps {
   sharedCash: number;
   onSharedCashChange: (balance: number) => void;
   refreshKey?: number;
+  localPositions?: PaperUiPosition[];
+  localTrades?: PaperUiTrade[];
+  onLocalExit?: (position: PaperUiPosition) => void;
 }
 
 const money = (value: number) => `₹${value.toLocaleString("en-IN", { maximumFractionDigits: 2 })}`;
@@ -58,10 +61,10 @@ function squareOffCountdown() {
   return [hours, minutes, remainingSeconds].map(value => String(value).padStart(2, "0")).join(":");
 }
 
-export default function PaperTradingPage({ userId, sharedCash, onSharedCashChange, refreshKey = 0 }: PaperTradingPageProps) {
+export default function PaperTradingPage({ userId, sharedCash, onSharedCashChange, refreshKey = 0, localPositions = [], localTrades = [], onLocalExit }: PaperTradingPageProps) {
   const [portfolio, setPortfolio] = useState<Portfolio | null>(null);
-  const [positions, setPositions] = useState<Position[]>([]);
-  const [trades, setTrades] = useState<Trade[]>([]);
+  const [positions, setPositions] = useState<PaperUiPosition[]>([]);
+  const [trades, setTrades] = useState<PaperUiTrade[]>([]);
   const [countdown, setCountdown] = useState(squareOffCountdown());
   const [loading, setLoading] = useState(true);
   const [busySymbol, setBusySymbol] = useState<string | null>(null);
@@ -80,6 +83,8 @@ export default function PaperTradingPage({ userId, sharedCash, onSharedCashChang
       setError(null);
     } catch (loadError) {
       setError(loadError instanceof Error ? loadError.message : "Paper portfolio unavailable");
+      setPositions([]);
+      setTrades([]);
     } finally {
       if (!quiet) setLoading(false);
     }
@@ -109,14 +114,20 @@ export default function PaperTradingPage({ userId, sharedCash, onSharedCashChang
     return () => window.clearInterval(poll);
   }, [updatePnl]);
 
-  const dayPnl = positions.reduce((sum, position) => sum + Number(position.unrealised_pnl || 0), 0)
-    + trades.reduce((sum, trade) => sum + Number(trade.realised_pnl || 0) - Number(trade.trade_type === "SELL" || trade.trade_type === "COVER" ? 20 : 0), 0);
-  const marginUsed = positions.reduce((sum, position) => sum + Number(position.margin_blocked || 0), 0);
+  const displayPositions = positions.length > 0 ? positions : localPositions;
+  const displayTrades = trades.length > 0 ? trades : localTrades;
+  const dayPnl = displayPositions.reduce((sum, position) => sum + Number(position.unrealised_pnl || 0), 0)
+    + displayTrades.reduce((sum, trade) => sum + Number(trade.realised_pnl || 0) - Number(trade.trade_type === "SELL" || trade.trade_type === "COVER" ? 20 : 0), 0);
+  const marginUsed = displayPositions.reduce((sum, position) => sum + Number(position.margin_blocked || 0), 0);
   const balance = sharedCash;
   const leverage = Number(portfolio?.leverage || 3);
   const availableMargin = Math.max(0, balance * leverage - marginUsed);
 
-  const exitPosition = async (position: Position) => {
+  const exitPosition = async (position: PaperUiPosition) => {
+    if (position.id.startsWith("local-")) {
+      onLocalExit?.(position);
+      return;
+    }
     setBusySymbol(position.symbol);
     try {
       const response = await fetch("/api/paper/order", {
@@ -196,13 +207,13 @@ export default function PaperTradingPage({ userId, sharedCash, onSharedCashChang
               <table className="w-full min-w-[850px] text-xs">
                 <thead className="text-left uppercase tracking-wider text-slate-500"><tr>{["Symbol", "Type", "Qty", "Entry", "CMP", "Unrealised P&L", "Margin", "Action"].map(header => <th key={header} className="px-4 py-3">{header}</th>)}</tr></thead>
                 <tbody>
-                  {positions.map(position => <tr key={position.id} className="border-t border-white/[0.06] text-slate-300">
+                  {displayPositions.map(position => <tr key={position.id} className="border-t border-white/[0.06] text-slate-300">
                     <td className="px-4 py-3 font-black text-white">{position.symbol}</td><td className={`px-4 py-3 font-black ${position.position_type === "LONG" ? "text-emerald-300" : "text-red-300"}`}>{position.position_type}</td>
                     <td className="px-4 py-3 font-mono">{position.quantity}</td><td className="px-4 py-3 font-mono">{money(Number(position.avg_entry_price))}</td><td className="px-4 py-3 font-mono">{money(Number(position.current_price))}</td>
                     <td className={`px-4 py-3 font-mono font-black ${Number(position.unrealised_pnl) >= 0 ? "text-emerald-300" : "text-red-300"}`}>{money(Number(position.unrealised_pnl))}</td><td className="px-4 py-3 font-mono">{money(Number(position.margin_blocked))}</td>
                     <td className="px-4 py-3"><button disabled={busySymbol === position.symbol} onClick={() => void exitPosition(position)} className="rounded-lg bg-red-400/15 px-3 py-1.5 font-black text-red-300 disabled:opacity-50">{busySymbol === position.symbol ? "EXITING..." : "EXIT NOW"}</button></td>
                   </tr>)}
-                  {positions.length === 0 && <tr><td colSpan={8} className="px-4 py-8 text-center text-slate-500">No open intraday paper positions.</td></tr>}
+                  {displayPositions.length === 0 && <tr><td colSpan={8} className="px-4 py-8 text-center text-slate-500">No open intraday paper positions.</td></tr>}
                 </tbody>
               </table>
             </div>
@@ -211,8 +222,8 @@ export default function PaperTradingPage({ userId, sharedCash, onSharedCashChang
           <div className="overflow-hidden rounded-xl border border-white/10 bg-white/[0.025]">
             <div className="border-b border-white/10 px-4 py-3"><h3 className="font-black text-white">Today's Trade Log</h3></div>
             <div className="overflow-x-auto"><table className="w-full min-w-[760px] text-xs"><thead className="text-left uppercase tracking-wider text-slate-500"><tr>{["Symbol", "Type", "Qty", "Price", "P&L", "Time", "Auto?"].map(header => <th key={header} className="px-4 py-3">{header}</th>)}</tr></thead><tbody>
-              {trades.map(trade => <tr key={trade.id} className="border-t border-white/[0.06] text-slate-300"><td className="px-4 py-3 font-black text-white">{trade.symbol}</td><td className="px-4 py-3">{trade.trade_type}</td><td className="px-4 py-3 font-mono">{trade.quantity}</td><td className="px-4 py-3 font-mono">{money(Number(trade.price))}</td><td className={`px-4 py-3 font-mono ${Number(trade.realised_pnl) >= 0 ? "text-emerald-300" : "text-red-300"}`}>{money(Number(trade.realised_pnl))}</td><td className="px-4 py-3">{new Date(trade.created_at).toLocaleTimeString("en-IN")}</td><td className="px-4 py-3">{trade.auto_squared_off ? "YES" : "NO"}</td></tr>)}
-              {trades.length === 0 && <tr><td colSpan={7} className="px-4 py-8 text-center text-slate-500">No paper trades today.</td></tr>}
+              {displayTrades.map(trade => <tr key={trade.id} className="border-t border-white/[0.06] text-slate-300"><td className="px-4 py-3 font-black text-white">{trade.symbol}</td><td className="px-4 py-3">{trade.trade_type}</td><td className="px-4 py-3 font-mono">{trade.quantity}</td><td className="px-4 py-3 font-mono">{money(Number(trade.price))}</td><td className={`px-4 py-3 font-mono ${Number(trade.realised_pnl) >= 0 ? "text-emerald-300" : "text-red-300"}`}>{money(Number(trade.realised_pnl))}</td><td className="px-4 py-3">{new Date(trade.created_at).toLocaleTimeString("en-IN")}</td><td className="px-4 py-3">{trade.auto_squared_off ? "YES" : "NO"}</td></tr>)}
+              {displayTrades.length === 0 && <tr><td colSpan={7} className="px-4 py-8 text-center text-slate-500">No paper trades today.</td></tr>}
             </tbody></table></div>
           </div>
         </>
