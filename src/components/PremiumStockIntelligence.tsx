@@ -29,6 +29,7 @@ import {
   Zap
 } from "lucide-react";
 import { Holding, MarketSummary, StockData } from "../types";
+import { useAuth } from "../auth/AuthContext";
 import PaperOrderModal, { PaperOrderDirection } from "./paperTrading/PaperOrderModal";
 import PaperTradingPage, { PaperUiPosition, PaperUiTrade } from "../pages/PaperTrading";
 import { calculatePartialSell } from "../services/positionMath";
@@ -84,6 +85,36 @@ type WatchlistSortKey = "ticker" | "price" | "change" | "rsi";
 type NotificationCategory = "Trading" | "Portfolio" | "News" | "System" | "Risk";
 type NotificationPriority = "High" | "Medium" | "Low";
 type NotificationStatusFilter = "all" | "read" | "unread";
+type SettingsToggleKey = "priceAlerts" | "scannerSignals" | "squareOffWarnings" | "newsAlerts" | "autoSquareOff";
+
+type SettingsPreferenceState = Record<SettingsToggleKey, boolean> & {
+  defaultCapital: number;
+  defaultLeverage: "1x" | "2x" | "3x";
+};
+
+const SETTINGS_PREFS_KEY = "stock_yaari_settings_preferences";
+const SETTINGS_PROFILE_KEY = "stock_yaari_settings_profile_name";
+
+const defaultSettingsPreferences: SettingsPreferenceState = {
+  priceAlerts: true,
+  scannerSignals: true,
+  squareOffWarnings: true,
+  newsAlerts: true,
+  defaultCapital: 10000,
+  defaultLeverage: "3x",
+  autoSquareOff: true
+};
+
+function readSettingsPreferences(): SettingsPreferenceState {
+  try {
+    const saved = localStorage.getItem(SETTINGS_PREFS_KEY);
+    if (!saved) return defaultSettingsPreferences;
+    return { ...defaultSettingsPreferences, ...JSON.parse(saved) } as SettingsPreferenceState;
+  } catch {
+    localStorage.removeItem(SETTINGS_PREFS_KEY);
+    return defaultSettingsPreferences;
+  }
+}
 
 type AppNotification = {
   id: string;
@@ -2043,12 +2074,18 @@ export default function PremiumStockIntelligence({
   onPaperBalanceChange,
   onRefresh
 }: Props) {
+  const auth = useAuth();
+  const getSectionFromPath = (): DashboardSection => {
+    if (window.location.pathname === "/paper-trading") return "paperTrading";
+    if (window.location.pathname === "/settings") return "settings";
+    return "dashboard";
+  };
   const [query, setQuery] = useState("");
   const [searchSuggestions, setSearchSuggestions] = useState<HeaderSearchSuggestion[]>([]);
   const [showSearchSuggestions, setShowSearchSuggestions] = useState(false);
   const searchRequestRef = useRef(0);
   const [chatOpen, setChatOpen] = useState(false);
-  const [activeSection, setActiveSection] = useState<DashboardSection>(() => window.location.pathname === "/paper-trading" ? "paperTrading" : "dashboard");
+  const [activeSection, setActiveSection] = useState<DashboardSection>(getSectionFromPath);
   const [detailReturnSection, setDetailReturnSection] = useState<DashboardSection>("dashboard");
   const [detailLoadError, setDetailLoadError] = useState<string | null>(null);
   const [chatInput, setChatInput] = useState("");
@@ -2086,6 +2123,11 @@ export default function PremiumStockIntelligence({
   const [buyChoice, setBuyChoice] = useState<{ symbol: string; price: number } | null>(null);
   const [localPaperPositions, setLocalPaperPositions] = useState<PaperUiPosition[]>([]);
   const [localPaperTrades, setLocalPaperTrades] = useState<PaperUiTrade[]>([]);
+  const [profileName, setProfileName] = useState(() => localStorage.getItem(SETTINGS_PROFILE_KEY) || auth.user?.fullName || "");
+  const [settingsPrefs, setSettingsPrefs] = useState<SettingsPreferenceState>(readSettingsPreferences);
+  const [settingsMessage, setSettingsMessage] = useState("");
+  const [passwordMessage, setPasswordMessage] = useState("");
+  const [passwordForm, setPasswordForm] = useState({ currentPassword: "", newPassword: "", confirmPassword: "" });
 
   const recordLocalPaperOrder = (order: { symbol: string; direction: PaperOrderDirection; quantity: number; price: number; marginRequired: number }) => {
     const positionType = order.direction === "BUY" ? "LONG" : "SHORT";
@@ -2169,10 +2211,14 @@ export default function PremiumStockIntelligence({
   };
 
   useEffect(() => {
-    const handlePopState = () => setActiveSection(window.location.pathname === "/paper-trading" ? "paperTrading" : "dashboard");
+    const handlePopState = () => setActiveSection(getSectionFromPath());
     window.addEventListener("popstate", handlePopState);
     return () => window.removeEventListener("popstate", handlePopState);
   }, []);
+
+  useEffect(() => {
+    localStorage.setItem(SETTINGS_PREFS_KEY, JSON.stringify(settingsPrefs));
+  }, [settingsPrefs]);
 
   useEffect(() => {
     const search = query.trim();
@@ -2640,9 +2686,45 @@ export default function PremiumStockIntelligence({
 
   const navigate = (section: DashboardSection) => {
     setActiveSection(section);
-    const nextPath = section === "paperTrading" ? "/paper-trading" : "/";
+    const nextPath = section === "paperTrading" ? "/paper-trading" : section === "settings" ? "/settings" : "/";
     if (window.location.pathname !== nextPath) window.history.pushState({}, "", nextPath);
     if (section === "ai") setChatOpen(true);
+  };
+
+  const updateSettingsToggle = (key: SettingsToggleKey) => {
+    setSettingsPrefs(prev => ({ ...prev, [key]: !prev[key] }));
+    setSettingsMessage("Preference saved.");
+  };
+
+  const saveProfileSettings = (event: FormEvent) => {
+    event.preventDefault();
+    localStorage.setItem(SETTINGS_PROFILE_KEY, profileName.trim());
+    setSettingsMessage("Profile saved locally.");
+  };
+
+  const saveTradingPreferences = (event: FormEvent) => {
+    event.preventDefault();
+    setSettingsMessage("Trading preferences saved.");
+  };
+
+  const updatePasswordSettings = (event: FormEvent) => {
+    event.preventDefault();
+    if (passwordForm.newPassword.length < 10) {
+      setPasswordMessage("New password must be at least 10 characters.");
+      return;
+    }
+    if (passwordForm.newPassword !== passwordForm.confirmPassword) {
+      setPasswordMessage("New passwords do not match.");
+      return;
+    }
+    setPasswordForm({ currentPassword: "", newPassword: "", confirmPassword: "" });
+    setPasswordMessage("Password form validated. Backend update endpoint is not connected yet.");
+  };
+
+  const confirmDeleteAccount = () => {
+    if (window.confirm("Delete this account? This action needs the account deletion endpoint before it can be completed.")) {
+      setSettingsMessage("Account deletion endpoint is not available yet.");
+    }
   };
 
   const openStockDetail = async (ticker: string) => {
@@ -2846,13 +2928,14 @@ export default function PremiumStockIntelligence({
                 </div>
               )}
             </form>
-            <div className="flex items-center justify-between gap-4">
-              <div className="text-right">
-                <div className="flex items-center justify-end gap-2 text-sm font-semibold text-emerald-400">
+            <div className="flex min-w-0 flex-wrap items-center justify-start gap-3 lg:flex-nowrap xl:justify-end">
+              <div className="shrink-0 text-left lg:text-right">
+                <div className="flex items-center gap-2 text-sm font-semibold text-emerald-400 lg:justify-end">
                   <span className="h-2 w-2 rounded-full bg-emerald-400" /> Market Open
                 </div>
-                <p className="text-xs text-slate-500">{new Date(marketSummary?.timestamp || Date.now()).toLocaleString()}</p>
+                <p className="whitespace-nowrap text-xs text-slate-500">{new Date(marketSummary?.timestamp || Date.now()).toLocaleString()}</p>
               </div>
+              <div className="flex shrink-0 items-center gap-2">
               <div className="relative">
                 <button onClick={() => setPlusMenuOpen(open => !open)} className="rounded-2xl border border-[#00B7FF]/30 bg-[#00B7FF]/10 p-3 text-[#00B7FF]" title="Quick add"><Plus size={18} /></button>
               </div>
@@ -2899,6 +2982,13 @@ export default function PremiumStockIntelligence({
                 )}
               </div>
               <button onClick={onRefresh} className="rounded-2xl bg-[#0B63CE] px-4 py-3 text-sm font-bold text-white">{loading ? "Syncing" : "Refresh"}</button>
+              </div>
+              <div className="flex min-w-0 shrink-0 items-center gap-2 rounded-2xl border border-white/10 bg-[#08111f]/80 px-3 py-2 text-xs text-slate-300">
+                <span className="max-w-[140px] truncate font-bold text-white">{auth.user?.fullName || "User"}</span>
+                {auth.user?.role === "ADMIN" && <span className="rounded-lg bg-[#00B7FF]/15 px-2 py-1 font-black text-[#00B7FF]">ADMIN</span>}
+                <button type="button" onClick={() => void auth.logout()} className="rounded-lg border border-white/10 px-2 py-1 font-bold hover:border-[#00B7FF]/50 hover:text-white">Logout</button>
+                <button type="button" onClick={() => void auth.logoutAllDevices()} className="rounded-lg border border-red-400/30 px-2 py-1 font-bold text-red-300 hover:bg-red-500/10">Logout All</button>
+              </div>
             </div>
           </header>
 
@@ -2912,6 +3002,96 @@ export default function PremiumStockIntelligence({
               localTrades={localPaperTrades}
               onLocalExit={exitLocalPaperPosition}
             />
+          ) : activeSection === "settings" ? (
+            <section className="max-w-5xl space-y-5">
+              <div className="rounded-[28px] border border-white/10 bg-[#0A1728]/80 p-5 shadow-[0_26px_90px_rgba(0,0,0,.28)]">
+                <p className="text-xs font-black uppercase tracking-widest text-[#00FFD1]">Settings</p>
+                <h2 className="mt-1 text-3xl font-black text-white">Account and trading controls</h2>
+                <p className="mt-1 text-sm text-slate-400">Profile, notifications, trading defaults and session controls for this workspace.</p>
+                {settingsMessage && <p className="mt-4 rounded-2xl border border-emerald-400/20 bg-emerald-400/[0.08] px-4 py-3 text-sm font-bold text-emerald-300">{settingsMessage}</p>}
+              </div>
+
+              <div className="rounded-[28px] border border-white/10 bg-[#0A1728]/80 p-5">
+                <h3 className="text-lg font-black text-[#00FFD1]">Profile</h3>
+                <div className="mt-5 grid gap-5 xl:grid-cols-2">
+                  <form onSubmit={saveProfileSettings} className="space-y-4">
+                    <label className="block text-xs font-black uppercase tracking-widest text-slate-400">Display name
+                      <input value={profileName} onChange={event => setProfileName(event.target.value)} className="mt-2 w-full rounded-2xl border border-white/10 bg-[#07111f] px-4 py-3 text-sm text-white outline-none focus:border-[#00FFD1]/50" />
+                    </label>
+                    <label className="block text-xs font-black uppercase tracking-widest text-slate-400">Email address
+                      <input value={auth.user?.email || ""} readOnly className="mt-2 w-full cursor-not-allowed rounded-2xl border border-white/10 bg-white/[0.04] px-4 py-3 text-sm text-slate-500 outline-none" />
+                    </label>
+                    <button type="submit" className="rounded-2xl bg-[#00FFD1] px-4 py-3 text-sm font-black text-black">Save Profile</button>
+                  </form>
+                  <form onSubmit={updatePasswordSettings} className="space-y-4 rounded-3xl border border-white/10 bg-[#081322] p-4">
+                    <p className="text-sm font-black text-white">Change password</p>
+                    {passwordMessage && <p className="rounded-xl border border-[#00B7FF]/20 bg-[#00B7FF]/10 px-3 py-2 text-xs font-bold text-[#BFEFFF]">{passwordMessage}</p>}
+                    <input type="password" value={passwordForm.currentPassword} onChange={event => setPasswordForm(prev => ({ ...prev, currentPassword: event.target.value }))} placeholder="Current password" className="w-full rounded-2xl border border-white/10 bg-black/20 px-4 py-3 text-sm text-white outline-none focus:border-[#00FFD1]/50" />
+                    <input type="password" value={passwordForm.newPassword} onChange={event => setPasswordForm(prev => ({ ...prev, newPassword: event.target.value }))} placeholder="New password" className="w-full rounded-2xl border border-white/10 bg-black/20 px-4 py-3 text-sm text-white outline-none focus:border-[#00FFD1]/50" />
+                    <input type="password" value={passwordForm.confirmPassword} onChange={event => setPasswordForm(prev => ({ ...prev, confirmPassword: event.target.value }))} placeholder="Confirm new password" className="w-full rounded-2xl border border-white/10 bg-black/20 px-4 py-3 text-sm text-white outline-none focus:border-[#00FFD1]/50" />
+                    <button type="submit" className="rounded-2xl border border-[#00FFD1]/40 px-4 py-3 text-sm font-black text-[#00FFD1] hover:bg-[#00FFD1]/10">Update Password</button>
+                  </form>
+                </div>
+              </div>
+
+              <div className="rounded-[28px] border border-white/10 bg-[#0A1728]/80 p-5">
+                <h3 className="text-lg font-black text-[#00FFD1]">Notifications</h3>
+                <div className="mt-4 grid gap-3 md:grid-cols-2">
+                  {[
+                    ["priceAlerts", "Price alerts", "Triggered when watched stocks cross saved levels."],
+                    ["scannerSignals", "Scanner signals", "Top Picks and Bear Signals hits."],
+                    ["squareOffWarnings", "Auto square-off warnings", "15 min warning before 3:20 PM."],
+                    ["newsAlerts", "News alerts", "Market and stock catalyst updates."]
+                  ].map(([key, label, helper]) => (
+                    <button
+                      key={key}
+                      type="button"
+                      onClick={() => updateSettingsToggle(key as SettingsToggleKey)}
+                      className="flex items-center justify-between gap-4 rounded-2xl border border-white/10 bg-[#081322] p-4 text-left"
+                    >
+                      <span>
+                        <strong className="block text-sm text-white">{label}</strong>
+                        <span className="mt-1 block text-xs text-slate-400">{helper}</span>
+                      </span>
+                      <span className={`relative h-7 w-12 shrink-0 rounded-full transition ${settingsPrefs[key as SettingsToggleKey] ? "bg-[#00FFD1]" : "bg-slate-700"}`}>
+                        <span className={`absolute top-1 h-5 w-5 rounded-full bg-white transition ${settingsPrefs[key as SettingsToggleKey] ? "left-6" : "left-1"}`} />
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <form onSubmit={saveTradingPreferences} className="rounded-[28px] border border-white/10 bg-[#0A1728]/80 p-5">
+                <h3 className="text-lg font-black text-[#00FFD1]">Trading Preferences</h3>
+                <div className="mt-4 grid gap-4 md:grid-cols-3">
+                  <label className="block text-xs font-black uppercase tracking-widest text-slate-400">Default capital per trade
+                    <input type="number" min="0" step="500" value={settingsPrefs.defaultCapital} onChange={event => setSettingsPrefs(prev => ({ ...prev, defaultCapital: Number(event.target.value) || 0 }))} className="mt-2 w-full rounded-2xl border border-white/10 bg-[#07111f] px-4 py-3 text-sm text-white outline-none focus:border-[#00FFD1]/50" />
+                  </label>
+                  <label className="block text-xs font-black uppercase tracking-widest text-slate-400">Default leverage
+                    <select value={settingsPrefs.defaultLeverage} onChange={event => setSettingsPrefs(prev => ({ ...prev, defaultLeverage: event.target.value as "1x" | "2x" | "3x" }))} className="mt-2 w-full rounded-2xl border border-white/10 bg-[#07111f] px-4 py-3 text-sm text-white outline-none focus:border-[#00FFD1]/50">
+                      <option value="1x">1x</option>
+                      <option value="2x">2x</option>
+                      <option value="3x">3x</option>
+                    </select>
+                  </label>
+                  <button type="button" onClick={() => updateSettingsToggle("autoSquareOff")} className="flex items-center justify-between gap-4 rounded-2xl border border-white/10 bg-[#081322] p-4 text-left">
+                    <span><strong className="block text-sm text-white">Auto square-off</strong><span className="mt-1 block text-xs text-slate-400">Default ON for intraday protection.</span></span>
+                    <span className={`relative h-7 w-12 shrink-0 rounded-full transition ${settingsPrefs.autoSquareOff ? "bg-[#00FFD1]" : "bg-slate-700"}`}>
+                      <span className={`absolute top-1 h-5 w-5 rounded-full bg-white transition ${settingsPrefs.autoSquareOff ? "left-6" : "left-1"}`} />
+                    </span>
+                  </button>
+                </div>
+                <button type="submit" className="mt-5 rounded-2xl bg-[#00FFD1] px-4 py-3 text-sm font-black text-black">Save Trading Preferences</button>
+              </form>
+
+              <div className="rounded-[28px] border border-red-500/30 bg-red-950/10 p-5">
+                <h3 className="text-lg font-black text-red-300">Danger Zone</h3>
+                <div className="mt-4 flex flex-col gap-3 sm:flex-row">
+                  <button type="button" onClick={() => void auth.logoutAllDevices()} className="rounded-2xl border border-red-400/40 px-4 py-3 text-sm font-black text-red-300 hover:bg-red-500/10">Logout All Sessions</button>
+                  <button type="button" onClick={confirmDeleteAccount} className="rounded-2xl bg-red-500 px-4 py-3 text-sm font-black text-white hover:bg-red-400">Delete Account</button>
+                </div>
+              </div>
+            </section>
           ) : activeSection === "notifications" ? (
             <section className="space-y-5">
               <div className="rounded-[28px] border border-white/10 bg-[#0A1728]/80 p-5 shadow-[0_26px_90px_rgba(0,0,0,.28)]">

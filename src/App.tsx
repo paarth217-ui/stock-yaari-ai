@@ -1032,7 +1032,6 @@ export default function App() {
   if (activeView === "MARKETS") {
     return (
       <>
-        {accountControls}
         <PremiumStockIntelligence
           stocks={stocksData}
           selectedTicker={selectedTicker}
