@@ -22,6 +22,10 @@ type AuthContextValue = {
 };
 
 const AuthContext = createContext<AuthContextValue | null>(null);
+const AUTH_FLAG_KEY = "stock_yaari_isAuthenticated";
+const AUTH_USER_KEY = "stock_yaari_auth_user";
+const AUTH_CSRF_KEY = "stock_yaari_auth_csrf";
+const AUTH_LOGGED_OUT_KEY = "stock_yaari_logged_out";
 
 function readCookie(name: string): string {
   return document.cookie
@@ -42,30 +46,66 @@ async function parseJsonResponse<T>(response: Response): Promise<T> {
   return payload as T;
 }
 
+function readStoredAuthUser(): ClientAuthUser | null {
+  try {
+    if (localStorage.getItem(AUTH_LOGGED_OUT_KEY) === "true") return null;
+    if (localStorage.getItem(AUTH_FLAG_KEY) !== "true") return null;
+    const stored = localStorage.getItem(AUTH_USER_KEY);
+    return stored ? JSON.parse(stored) as ClientAuthUser : null;
+  } catch {
+    localStorage.removeItem(AUTH_USER_KEY);
+    return null;
+  }
+}
+
+function persistAuthSession(user: ClientAuthUser, csrfToken = "") {
+  localStorage.setItem(AUTH_FLAG_KEY, "true");
+  localStorage.setItem(AUTH_USER_KEY, JSON.stringify(user));
+  if (csrfToken) localStorage.setItem(AUTH_CSRF_KEY, csrfToken);
+  localStorage.removeItem(AUTH_LOGGED_OUT_KEY);
+}
+
+function clearAuthSession() {
+  localStorage.removeItem(AUTH_FLAG_KEY);
+  localStorage.removeItem(AUTH_USER_KEY);
+  localStorage.removeItem(AUTH_CSRF_KEY);
+  localStorage.setItem(AUTH_LOGGED_OUT_KEY, "true");
+}
+
 export function AuthProvider({ children }: { children: ReactNode }) {
-  const [user, setUser] = useState<ClientAuthUser | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [csrfToken, setCsrfToken] = useState("");
+  const storedUser = readStoredAuthUser();
+  const [user, setUser] = useState<ClientAuthUser | null>(storedUser);
+  const [loading, setLoading] = useState(!storedUser);
+  const [csrfToken, setCsrfToken] = useState(() => localStorage.getItem(AUTH_CSRF_KEY) || "");
 
   const refreshMe = async () => {
     const me = await fetch("/api/auth/me", { credentials: "same-origin" });
     if (me.ok) {
       const data = await me.json() as { user: ClientAuthUser };
+      const nextCsrfToken = readCookie("stockyaari_csrf");
       setUser(data.user);
-      setCsrfToken(readCookie("stockyaari_csrf"));
+      setCsrfToken(nextCsrfToken);
+      persistAuthSession(data.user, nextCsrfToken);
       return true;
     }
     const refresh = await fetch("/api/auth/refresh", { method: "POST", credentials: "same-origin" });
     if (!refresh.ok) return false;
     const data = await refresh.json() as { user: ClientAuthUser; csrfToken: string };
+    const nextCsrfToken = data.csrfToken || readCookie("stockyaari_csrf");
     setUser(data.user);
-    setCsrfToken(data.csrfToken || readCookie("stockyaari_csrf"));
+    setCsrfToken(nextCsrfToken);
+    persistAuthSession(data.user, nextCsrfToken);
     return true;
   };
 
   useEffect(() => {
     refreshMe()
-      .catch(() => setUser(null))
+      .then(ok => {
+        if (!ok && !readStoredAuthUser()) setUser(null);
+      })
+      .catch(() => {
+        if (!readStoredAuthUser()) setUser(null);
+      })
       .finally(() => setLoading(false));
   }, []);
 
@@ -80,8 +120,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ email, password, rememberMe })
       }));
+      const nextCsrfToken = data.csrfToken || readCookie("stockyaari_csrf");
       setUser(data.user);
-      setCsrfToken(data.csrfToken || readCookie("stockyaari_csrf"));
+      setCsrfToken(nextCsrfToken);
+      persistAuthSession(data.user, nextCsrfToken);
     },
     async register(input) {
       const data = await parseJsonResponse<{ verificationToken?: string }>(await fetch("/api/auth/register", {
@@ -118,22 +160,32 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       }));
     },
     async logout() {
-      await fetch("/api/auth/logout", {
-        method: "POST",
-        credentials: "same-origin",
-        headers: { "x-csrf-token": csrfToken || readCookie("stockyaari_csrf") }
-      });
-      setUser(null);
-      setCsrfToken("");
+      try {
+        await fetch("/api/auth/logout", {
+          method: "POST",
+          credentials: "same-origin",
+          headers: { "x-csrf-token": csrfToken || readCookie("stockyaari_csrf") }
+        });
+      } finally {
+        clearAuthSession();
+        setUser(null);
+        setCsrfToken("");
+        window.history.replaceState(null, "", "/login");
+      }
     },
     async logoutAllDevices() {
-      await fetch("/api/auth/logout-all", {
-        method: "POST",
-        credentials: "same-origin",
-        headers: { "x-csrf-token": csrfToken || readCookie("stockyaari_csrf") }
-      });
-      setUser(null);
-      setCsrfToken("");
+      try {
+        await fetch("/api/auth/logout-all", {
+          method: "POST",
+          credentials: "same-origin",
+          headers: { "x-csrf-token": csrfToken || readCookie("stockyaari_csrf") }
+        });
+      } finally {
+        clearAuthSession();
+        setUser(null);
+        setCsrfToken("");
+        window.history.replaceState(null, "", "/login");
+      }
     }
   }), [user, loading, csrfToken]);
 

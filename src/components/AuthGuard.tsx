@@ -41,7 +41,12 @@ export default function AuthGuard({ children }: { children: ReactNode }) {
     return <div className="grid min-h-screen place-items-center bg-[#08111f] text-sm font-black uppercase tracking-[0.3em] text-[#00B7FF]">Checking secure session...</div>;
   }
 
-  if (auth.user) return <>{children}</>;
+  if (auth.user) {
+    const path = window.location.pathname.toLowerCase();
+    const isAuthPath = ["/login", "/register", "/forgot-password", "/reset-password", "/verify-email"].some(authPath => path.startsWith(authPath));
+    if (isAuthPath) window.history.replaceState(null, "", "/");
+    return <>{children}</>;
+  }
 
   const stats = [
     { value: "2200+", label: "Stocks Scanned Daily" },
