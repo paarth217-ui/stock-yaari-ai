@@ -1,5 +1,7 @@
 import bcrypt from "bcryptjs";
 import crypto from "crypto";
+import fs from "node:fs";
+import path from "node:path";
 import type { PoolClient } from "pg";
 import { getDbPool, withTransaction } from "../db/pool";
 import type { AuthRole, AuthUser, ClientRequestMeta } from "../types/auth";
@@ -15,6 +17,7 @@ import {
 const BCRYPT_ROUNDS = 12;
 const STARTING_BALANCE = 100000;
 const useDevAuthStore = () => !process.env.DATABASE_URL && process.env.NODE_ENV !== "production";
+const DEV_AUTH_STORE_PATH = path.join(process.cwd(), ".dev-auth-store.json");
 
 type UserRow = {
   id: string;
@@ -32,6 +35,75 @@ const devUsersByEmail = new Map<string, string>();
 const devVerificationTokens = new Map<string, DevTokenRow>();
 const devPasswordResetTokens = new Map<string, DevTokenRow>();
 const devRefreshTokens = new Map<string, DevTokenRow>();
+let devAuthStoreLoaded = false;
+
+type PersistedDevAuthStore = {
+  users: Array<Omit<DevUserRow, "created_at" | "last_login"> & { created_at: string; last_login?: string }>;
+  verificationTokens: Array<[string, Omit<DevTokenRow, "expiresAt" | "consumedAt" | "revokedAt"> & { expiresAt: string; consumedAt?: string; revokedAt?: string }]>;
+  passwordResetTokens: Array<[string, Omit<DevTokenRow, "expiresAt" | "consumedAt" | "revokedAt"> & { expiresAt: string; consumedAt?: string; revokedAt?: string }]>;
+  refreshTokens: Array<[string, Omit<DevTokenRow, "expiresAt" | "consumedAt" | "revokedAt"> & { expiresAt: string; consumedAt?: string; revokedAt?: string }]>;
+};
+
+function hydrateDevToken(row: PersistedDevAuthStore["verificationTokens"][number][1]): DevTokenRow {
+  return {
+    ...row,
+    expiresAt: new Date(row.expiresAt),
+    consumedAt: row.consumedAt ? new Date(row.consumedAt) : undefined,
+    revokedAt: row.revokedAt ? new Date(row.revokedAt) : undefined
+  };
+}
+
+function ensureDevAuthStoreLoaded() {
+  if (devAuthStoreLoaded) return;
+  devAuthStoreLoaded = true;
+  if (!fs.existsSync(DEV_AUTH_STORE_PATH)) return;
+  try {
+    const parsed = JSON.parse(fs.readFileSync(DEV_AUTH_STORE_PATH, "utf8")) as Partial<PersistedDevAuthStore>;
+    for (const user of parsed.users || []) {
+      const row: DevUserRow = {
+        ...user,
+        created_at: new Date(user.created_at),
+        last_login: user.last_login ? new Date(user.last_login) : undefined
+      };
+      devUsers.set(row.id, row);
+      devUsersByEmail.set(row.email.toLowerCase(), row.id);
+    }
+    for (const [key, row] of parsed.verificationTokens || []) devVerificationTokens.set(key, hydrateDevToken(row));
+    for (const [key, row] of parsed.passwordResetTokens || []) devPasswordResetTokens.set(key, hydrateDevToken(row));
+    for (const [key, row] of parsed.refreshTokens || []) devRefreshTokens.set(key, hydrateDevToken(row));
+  } catch (error) {
+    console.warn("[AUTH] Could not read development auth store. Starting with an empty local auth store.", error);
+  }
+}
+
+function persistDevAuthStore() {
+  const payload: PersistedDevAuthStore = {
+    users: Array.from(devUsers.values()).map(user => ({
+      ...user,
+      created_at: user.created_at.toISOString(),
+      last_login: user.last_login?.toISOString()
+    })),
+    verificationTokens: Array.from(devVerificationTokens.entries()).map(([key, row]) => [key, {
+      ...row,
+      expiresAt: row.expiresAt.toISOString(),
+      consumedAt: row.consumedAt?.toISOString(),
+      revokedAt: row.revokedAt?.toISOString()
+    }]),
+    passwordResetTokens: Array.from(devPasswordResetTokens.entries()).map(([key, row]) => [key, {
+      ...row,
+      expiresAt: row.expiresAt.toISOString(),
+      consumedAt: row.consumedAt?.toISOString(),
+      revokedAt: row.revokedAt?.toISOString()
+    }]),
+    refreshTokens: Array.from(devRefreshTokens.entries()).map(([key, row]) => [key, {
+      ...row,
+      expiresAt: row.expiresAt.toISOString(),
+      consumedAt: row.consumedAt?.toISOString(),
+      revokedAt: row.revokedAt?.toISOString()
+    }])
+  };
+  fs.writeFileSync(DEV_AUTH_STORE_PATH, JSON.stringify(payload, null, 2));
+}
 
 function toAuthUser(row: UserRow): AuthUser {
   return {
@@ -85,16 +157,22 @@ async function sendAuthEmail(kind: "verification" | "reset", email: string, toke
   console.log(`[AUTH] ${kind} email queued for ${email}. Configure SMTP sender integration to deliver: ${url}`);
 }
 
+function shouldAutoVerifyDevUser() {
+  return !process.env.EMAIL_HOST || !process.env.EMAIL_USER;
+}
+
 async function devRegisterUser(input: { fullName: string; email: string; password: string }) {
+  ensureDevAuthStoreLoaded();
   const email = input.email.trim().toLowerCase();
   if (devUsersByEmail.has(email)) throw new Error("Email is already registered");
+  const autoVerify = shouldAutoVerifyDevUser();
   const user: DevUserRow = {
     id: crypto.randomUUID(),
     full_name: input.fullName.trim(),
     email,
     password_hash: await bcrypt.hash(input.password, BCRYPT_ROUNDS),
     role: "USER",
-    is_verified: false,
+    is_verified: autoVerify,
     created_at: new Date()
   };
   devUsers.set(user.id, user);
@@ -105,7 +183,8 @@ async function devRegisterUser(input: { fullName: string; email: string; passwor
     tokenHash: tokenHash(verificationToken),
     expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000)
   });
-  await sendAuthEmail("verification", user.email, verificationToken);
+  persistDevAuthStore();
+  if (!autoVerify) await sendAuthEmail("verification", user.email, verificationToken);
   return { user: toAuthUser(user), verificationToken };
 }
 
@@ -155,11 +234,13 @@ export async function registerUser(input: { fullName: string; email: string; pas
 
 export async function verifyEmail(token: string, meta: ClientRequestMeta) {
   if (useDevAuthStore()) {
+    ensureDevAuthStoreLoaded();
     const row = devConsumeToken(devVerificationTokens, token);
     if (!row) throw new Error("Verification link is invalid or expired");
     const user = devUsers.get(row.userId);
     if (!user) throw new Error("User not found");
     user.is_verified = true;
+    persistDevAuthStore();
     return toAuthUser(user);
   }
   return withTransaction(async client => {
@@ -189,6 +270,7 @@ export async function verifyEmail(token: string, meta: ClientRequestMeta) {
 export async function loginUser(input: { email: string; password: string }, meta: ClientRequestMeta) {
   const email = input.email.trim().toLowerCase();
   if (useDevAuthStore()) {
+    ensureDevAuthStoreLoaded();
     const userId = devUsersByEmail.get(email);
     const row = userId ? devUsers.get(userId) : null;
     if (!row || !(await bcrypt.compare(input.password, row.password_hash))) throw new Error("Invalid email or password");
@@ -201,6 +283,7 @@ export async function loginUser(input: { email: string; password: string }, meta
       tokenHash: tokenHash(refreshToken),
       expiresAt: refreshExpiryDate()
     });
+    persistDevAuthStore();
     return { user, accessToken: signAccessToken(user), refreshToken };
   }
   return withTransaction(async client => {
@@ -232,6 +315,7 @@ export async function loginUser(input: { email: string; password: string }, meta
 export async function refreshSession(refreshToken: string, meta: ClientRequestMeta) {
   const payload = verifyRefreshToken(refreshToken);
   if (useDevAuthStore()) {
+    ensureDevAuthStoreLoaded();
     const hashed = tokenHash(refreshToken);
     const existing = devRefreshTokens.get(hashed);
     if (!existing || existing.revokedAt || existing.expiresAt <= new Date()) throw new Error("Refresh token is invalid or expired");
@@ -245,6 +329,7 @@ export async function refreshSession(refreshToken: string, meta: ClientRequestMe
       tokenHash: tokenHash(nextRefreshToken),
       expiresAt: refreshExpiryDate()
     });
+    persistDevAuthStore();
     return { user, accessToken: signAccessToken(user), refreshToken: nextRefreshToken };
   }
   return withTransaction(async client => {
