@@ -51,12 +51,14 @@ export default function PaperOrderModal({
   const [loading, setLoading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [dbFallbackMode, setDbFallbackMode] = useState(false);
 
   useEffect(() => {
     if (!open || !symbol) return;
     let cancelled = false;
     setLoading(true);
     setError(null);
+    setDbFallbackMode(false);
     setLivePrice(initialPrice);
 
     Promise.all([
@@ -69,7 +71,10 @@ export default function PaperOrderModal({
         const body = await response.json();
         if (!response.ok) throw new Error(body?.error || "Paper portfolio unavailable");
         return body as { portfolio: PortfolioSnapshot; openPositions: OpenPosition[] };
-      }).catch(() => null)
+      }).catch(() => {
+        if (!cancelled) setDbFallbackMode(true);
+        return null;
+      })
     ])
       .then(([price, snapshot]) => {
         if (cancelled) return;
@@ -165,6 +170,11 @@ export default function PaperOrderModal({
               <div className="rounded-xl bg-white/[0.04] p-3"><span className="block text-xs text-slate-500">Live price</span><strong className="font-mono text-white">{money(livePrice)}</strong></div>
               <div className="rounded-xl bg-white/[0.04] p-3"><span className="block text-xs text-slate-500">Available margin</span><strong className="font-mono text-cyan-300">{money(availableMargin)}</strong></div>
             </div>
+            {dbFallbackMode && (
+              <p className="rounded-xl border border-amber-400/30 bg-amber-400/10 p-3 text-xs font-bold text-amber-200">
+                Paper trading database is not configured. This order will use the local session cash fallback only.
+              </p>
+            )}
             <label className="block text-xs font-bold text-slate-300">
               Quantity
               <input

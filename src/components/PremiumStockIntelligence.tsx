@@ -67,7 +67,6 @@ const navItems = [
   { label: "Top Picks", icon: Target, section: "topPicks" },
   { label: "Bear Signals", icon: TrendingDown, section: "bearSignals", badge: "NEW" },
   { label: "Watchlist", icon: Heart, section: "watchlist" },
-  { label: "AI Analyst", icon: Bot, section: "ai" },
   { label: "Markets", icon: BarChart3, section: "markets" },
   { label: "News", icon: Newspaper, section: "news" },
   { label: "Notifications", icon: BellRing, section: "notifications" },
@@ -76,7 +75,7 @@ const navItems = [
   { label: "Settings", icon: Settings, section: "settings" }
 ] as const;
 
-type DashboardSection = typeof navItems[number]["section"] | "stockDetail";
+type DashboardSection = typeof navItems[number]["section"] | "stockDetail" | "ai";
 const MAX_MOMENTUM_UNIVERSE = 300;
 const PICKS_API_KEY = "YOUR_KEY_HERE";
 
@@ -165,7 +164,7 @@ const buildChatPrompt = (
   stockSymbol: string,
   stockData: any
 ) => `
-You are StockYaari AI Analyst for Indian NSE stocks.
+You are FinPulse AI Analyst for Indian NSE stocks.
 Current stock: ${stockSymbol}
 Stock data: ${JSON.stringify({
   price: stockData.price,
@@ -2196,6 +2195,7 @@ export default function PremiumStockIntelligence({
     }
   });
   const [plusMenuOpen, setPlusMenuOpen] = useState(false);
+  const [userMenuOpen, setUserMenuOpen] = useState(false);
   const [quickActionSearch, setQuickActionSearch] = useState("");
   const [activeQuickAction, setActiveQuickAction] = useState<typeof quickActions[number] | null>(null);
   const [quickActionName, setQuickActionName] = useState("");
@@ -2858,7 +2858,7 @@ export default function PremiumStockIntelligence({
               <Sparkles size={22} />
             </div>
             <div>
-              <h1 className="text-lg font-black tracking-tight">StockYaari</h1>
+              <h1 className="text-lg font-black tracking-tight">FinPulse</h1>
               <p className="text-xs text-slate-400">AI Stock Intelligence</p>
             </div>
           </div>
@@ -2890,51 +2890,16 @@ export default function PremiumStockIntelligence({
           </div>
         </aside>
 
-        <main className="min-w-0 flex-1 p-4 pb-24 md:p-6">
-          <header className="mb-5 flex flex-col gap-4 xl:flex-row xl:items-center xl:justify-between">
-            <form onSubmit={handleSubmit} className="relative flex h-12 max-w-2xl flex-1 items-center gap-3 rounded-2xl border border-white/10 bg-white/[0.04] px-4 shadow-[0_20px_80px_rgba(0,0,0,.25)]">
-              <Search size={18} className="text-slate-400" />
-              <input
-                value={query}
-                onChange={event => setQuery(event.target.value)}
-                onFocus={() => searchSuggestions.length > 0 && setShowSearchSuggestions(true)}
-                onBlur={() => window.setTimeout(() => setShowSearchSuggestions(false), 120)}
-                onKeyDown={event => {
-                  if (event.key === "Escape") setShowSearchSuggestions(false);
-                }}
-                placeholder="Search stocks, indices, sectors, or news..."
-                className="min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:text-slate-500"
-              />
-              <span className="hidden rounded-lg border border-white/10 px-2 py-1 text-xs text-slate-500 sm:block">Ctrl /</span>
-              {showSearchSuggestions && searchSuggestions.length > 0 && (
-                <div className="absolute left-0 right-0 top-[calc(100%+8px)] z-[100] max-h-80 overflow-y-auto rounded-2xl border border-[#00B7FF]/25 bg-[#081524]/95 p-1.5 shadow-[0_24px_70px_rgba(0,0,0,.7)] backdrop-blur-xl">
-                  {searchSuggestions.map(suggestion => (
-                    <button
-                      key={suggestion.symbol}
-                      type="button"
-                      onMouseDown={event => event.preventDefault()}
-                      onClick={() => handleSearchSuggestionSelect(suggestion.symbol)}
-                      className="flex w-full items-center justify-between gap-4 rounded-xl px-3 py-2.5 text-left transition hover:bg-white/[0.07]"
-                    >
-                      <span className="min-w-0">
-                        <strong className="block text-sm text-white">{suggestion.symbol}</strong>
-                        <span className="block truncate text-xs text-slate-400">{suggestion.name}</span>
-                      </span>
-                      <span className="shrink-0 rounded-lg border border-white/10 bg-white/[0.04] px-2 py-1 text-[10px] font-bold text-[#00B7FF]">
-                        NSE
-                      </span>
-                    </button>
-                  ))}
-                </div>
-              )}
-            </form>
-            <div className="flex min-w-0 flex-wrap items-center justify-start gap-3 lg:flex-nowrap xl:justify-end">
-              <div className="shrink-0 text-left lg:text-right">
-                <div className="flex items-center gap-2 text-sm font-semibold text-emerald-400 lg:justify-end">
+        <main className="min-w-0 flex-1 p-3 pb-24 md:p-4">
+          <header className="mb-3">
+            <div className="flex items-center gap-3">
+              <div className="shrink-0 text-left">
+                <div className="flex items-center gap-2 text-sm font-semibold text-emerald-400">
                   <span className="h-2 w-2 rounded-full bg-emerald-400" /> Market Open
                 </div>
                 <p className="whitespace-nowrap text-xs text-slate-500">{new Date(marketSummary?.timestamp || Date.now()).toLocaleString()}</p>
               </div>
+              <div className="ml-auto flex min-w-0 items-center justify-end gap-3">
               <div className="flex shrink-0 items-center gap-2">
               <div className="relative">
                 <button onClick={() => setPlusMenuOpen(open => !open)} className="rounded-2xl border border-[#00B7FF]/30 bg-[#00B7FF]/10 p-3 text-[#00B7FF]" title="Quick add"><Plus size={18} /></button>
@@ -2983,13 +2948,80 @@ export default function PremiumStockIntelligence({
               </div>
               <button onClick={onRefresh} className="rounded-2xl bg-[#0B63CE] px-4 py-3 text-sm font-bold text-white">{loading ? "Syncing" : "Refresh"}</button>
               </div>
-              <div className="flex min-w-0 shrink-0 items-center gap-2 rounded-2xl border border-white/10 bg-[#08111f]/80 px-3 py-2 text-xs text-slate-300">
-                <span className="max-w-[140px] truncate font-bold text-white">{auth.user?.fullName || "User"}</span>
-                {auth.user?.role === "ADMIN" && <span className="rounded-lg bg-[#00B7FF]/15 px-2 py-1 font-black text-[#00B7FF]">ADMIN</span>}
-                <button type="button" onClick={() => void auth.logout()} className="rounded-lg border border-white/10 px-2 py-1 font-bold hover:border-[#00B7FF]/50 hover:text-white">Logout</button>
-                <button type="button" onClick={() => void auth.logoutAllDevices()} className="rounded-lg border border-red-400/30 px-2 py-1 font-bold text-red-300 hover:bg-red-500/10">Logout All</button>
+              <div className="relative ml-auto shrink-0">
+                <button type="button" onClick={() => setUserMenuOpen(open => !open)} className="flex min-w-0 items-center gap-3 rounded-2xl border border-[#00FFD1]/20 bg-[#00FFD1]/10 px-3 py-2 text-left shadow-[0_18px_45px_rgba(0,0,0,.24)]">
+                  <span className="grid h-9 w-9 shrink-0 place-items-center rounded-full bg-[#00FFD1] text-sm font-black text-black">
+                    {(auth.user?.fullName || "User").trim().charAt(0).toUpperCase() || "U"}
+                  </span>
+                  <span className="min-w-0">
+                    <span className="block max-w-[150px] truncate text-sm font-black text-white">{auth.user?.fullName || "User"}</span>
+                    <span className="block text-[10px] font-bold uppercase tracking-widest text-[#00FFD1]">{auth.user?.role || "USER"}</span>
+                  </span>
+                  <ChevronRight size={16} className={`text-[#00FFD1] transition-transform ${userMenuOpen ? "-rotate-90" : "rotate-90"}`} />
+                </button>
+                {userMenuOpen && (
+                  <div className="absolute right-0 top-[calc(100%+10px)] z-[120] w-64 rounded-2xl border border-white/10 bg-[#081524]/98 p-3 text-left shadow-[0_24px_90px_rgba(0,0,0,.65)] backdrop-blur-xl">
+                    <div className="flex items-center gap-3 rounded-xl border border-white/10 bg-white/[0.04] p-3">
+                      <span className="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-[#00FFD1] text-sm font-black text-black">
+                        {(auth.user?.fullName || "User").trim().charAt(0).toUpperCase() || "U"}
+                      </span>
+                      <span className="min-w-0">
+                        <span className="block truncate text-sm font-black text-white">{auth.user?.fullName || "User"}</span>
+                        <span className="block truncate text-xs text-slate-400">{auth.user?.email || "Signed in"}</span>
+                        <span className="mt-1 block text-[10px] font-bold uppercase tracking-widest text-[#00FFD1]">{auth.user?.role || "USER"}</span>
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setUserMenuOpen(false);
+                        void auth.logout();
+                      }}
+                      className="mt-3 w-full rounded-xl border border-red-400/30 px-3 py-2 text-left text-sm font-bold text-red-300 transition hover:bg-red-500/10"
+                    >
+                      Logout
+                    </button>
+                  </div>
+                )}
+              </div>
               </div>
             </div>
+            <form onSubmit={handleSubmit} className="relative mt-3 flex h-12 min-w-0 items-center gap-3 rounded-2xl border border-white/10 bg-white/[0.04] px-4 shadow-[0_20px_80px_rgba(0,0,0,.25)]">
+              <Search size={18} className="text-slate-400" />
+              <input
+                value={query}
+                onChange={event => setQuery(event.target.value)}
+                onFocus={() => searchSuggestions.length > 0 && setShowSearchSuggestions(true)}
+                onBlur={() => window.setTimeout(() => setShowSearchSuggestions(false), 120)}
+                onKeyDown={event => {
+                  if (event.key === "Escape") setShowSearchSuggestions(false);
+                }}
+                placeholder="Search stocks, indices, sectors, or news..."
+                className="min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:text-slate-500"
+              />
+              <span className="hidden rounded-lg border border-white/10 px-2 py-1 text-xs text-slate-500 sm:block">Ctrl /</span>
+              {showSearchSuggestions && searchSuggestions.length > 0 && (
+                <div className="absolute left-0 right-0 top-[calc(100%+8px)] z-[100] max-h-80 overflow-y-auto rounded-2xl border border-[#00B7FF]/25 bg-[#081524]/95 p-1.5 shadow-[0_24px_70px_rgba(0,0,0,.7)] backdrop-blur-xl">
+                  {searchSuggestions.map(suggestion => (
+                    <button
+                      key={suggestion.symbol}
+                      type="button"
+                      onMouseDown={event => event.preventDefault()}
+                      onClick={() => handleSearchSuggestionSelect(suggestion.symbol)}
+                      className="flex w-full items-center justify-between gap-4 rounded-xl px-3 py-2.5 text-left transition hover:bg-white/[0.07]"
+                    >
+                      <span className="min-w-0">
+                        <strong className="block text-sm text-white">{suggestion.symbol}</strong>
+                        <span className="block truncate text-xs text-slate-400">{suggestion.name}</span>
+                      </span>
+                      <span className="shrink-0 rounded-lg border border-white/10 bg-white/[0.04] px-2 py-1 text-[10px] font-bold text-[#00B7FF]">
+                        NSE
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </form>
           </header>
 
           {activeSection === "paperTrading" ? (
@@ -4029,7 +4061,7 @@ export default function PremiumStockIntelligence({
 
           {activeSection === "dashboard" && (
           <>
-          <section className="grid grid-cols-1 gap-3 xl:grid-cols-[1fr_260px]">
+          <section className="space-y-3">
             <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
               {kpis.map(kpi => (
                 <div key={kpi.label} className="rounded-3xl border border-white/10 bg-[#0A1728]/80 p-4 shadow-[0_18px_60px_rgba(0,0,0,.22)]">
@@ -4569,7 +4601,7 @@ export default function PremiumStockIntelligence({
 
               <div className="min-w-0 space-y-4 xl:min-w-[320px]">
                 <div className="hidden rounded-[28px] border border-white/10 bg-[#0A1728]/80 p-5">
-                  <h3 className="mb-4 flex items-center gap-2 text-lg font-black"><Bot className="text-[#00B7FF]" /> AI Analyst Co-pilot</h3>
+                  <h3 className="mb-4 flex items-center gap-2 text-lg font-black"><Bot className="text-[#00B7FF]" /> FinPulse AI Co-pilot</h3>
                   <div className="flex items-center gap-4">
                     <div className="grid h-28 w-28 place-items-center rounded-full border-[12px] border-emerald-400 text-center">
                       <strong className="text-3xl">{activeDetailScore}</strong>
@@ -4834,7 +4866,7 @@ export default function PremiumStockIntelligence({
       {chatOpen && (
         <div className="fixed bottom-24 right-5 z-50 w-[min(380px,calc(100vw-32px))] overflow-hidden rounded-[28px] border border-white/10 bg-[#08111f] shadow-[0_30px_120px_rgba(0,0,0,.55)]">
           <div className="flex items-center justify-between border-b border-white/10 p-4">
-            <div className="flex items-center gap-2"><Bot className="text-[#00B7FF]" /><strong>StockYaari AI Analyst</strong></div>
+            <div className="flex items-center gap-2"><Bot className="text-[#00B7FF]" /><strong>FinPulse AI Analyst</strong></div>
             <button onClick={() => setChatOpen(false)}><X size={18} /></button>
           </div>
           <div className="max-h-80 space-y-3 overflow-y-auto p-4 text-sm">

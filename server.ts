@@ -37,6 +37,7 @@ const CATALYST_CACHE_TTL_MS = 45 * 60 * 1000;
 const CATALYST_SCAN_TTL_MS = 60 * 60 * 1000;
 const SECTOR_HEATMAP_CACHE_TTL_MS = 5 * 60 * 1000;
 const MAX_CATALYST_QUEUE_PER_SCAN = 25;
+const DEBUG_SCANNER = process.env.DEBUG_SCANNER === "true";
 const NSE_EQUITY_LIST_URL = "https://archives.nseindia.com/content/equities/EQUITY_L.csv";
 const NSE_SEARCH_EQUITY_LIST_URL = "https://nsearchives.nseindia.com/content/equities/EQUITY_L.csv";
 const NSE_SEARCH_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
@@ -105,7 +106,7 @@ function ensurePortAvailable(port: number): Promise<boolean> {
     const probe = net.createServer();
     probe.once("error", (error: NodeJS.ErrnoException) => {
       if (error.code === "EADDRINUSE") {
-        console.log(`Stock Yaari dev server already running on http://localhost:${port}. Reusing existing server.`);
+        console.log(`FinPulse dev server already running on http://localhost:${port}. Reusing existing server.`);
         resolve(false);
         return;
       }
@@ -661,15 +662,17 @@ async function fetchNseQuoteSnapshots(tickers: string[]) {
   diagnostics.successCount = snapshots.size;
   diagnostics.failureCount = diagnostics.failedSymbols.length;
   diagnostics.sampleSuccesses = Array.from(snapshots.keys()).slice(0, 50);
-  console.log("NSE Quote Snapshot Success:", diagnostics.successCount);
-  console.log("NSE Quote Snapshot Failure:", diagnostics.requested - diagnostics.successCount);
-  console.log("NSE Quote Snapshot Failure Buckets:", diagnostics.failureBuckets);
-  console.log(
-    "Top 50 NSE Quote Snapshot Failures:",
-    diagnostics.failedSymbols
-      .slice(0, 50)
-      .map(item => `${item.ticker} -> ${item.reason}${item.detail ? ` (${item.detail})` : ""}`)
-  );
+  if (DEBUG_SCANNER) {
+    console.log("NSE Quote Snapshot Success:", diagnostics.successCount);
+    console.log("NSE Quote Snapshot Failure:", diagnostics.requested - diagnostics.successCount);
+    console.log("NSE Quote Snapshot Failure Buckets:", diagnostics.failureBuckets);
+    console.log(
+      "Top 50 NSE Quote Snapshot Failures:",
+      diagnostics.failedSymbols
+        .slice(0, 50)
+        .map(item => `${item.ticker} -> ${item.reason}${item.detail ? ` (${item.detail})` : ""}`)
+    );
+  }
 
   return { snapshots, diagnostics };
 }
@@ -960,15 +963,17 @@ async function fetchYahooQuoteSnapshots(tickers: string[]) {
   diagnostics.successCount = snapshots.size;
   diagnostics.failureCount = diagnostics.failedSymbols.length;
   diagnostics.sampleSuccesses = Array.from(snapshots.keys()).slice(0, 50);
-  console.log("Quote Snapshot Success:", diagnostics.successCount);
-  console.log("Quote Snapshot Failure:", diagnostics.requested - diagnostics.successCount);
-  console.log("Quote Snapshot Failure Buckets:", diagnostics.failureBuckets);
-  console.log(
-    "Top 50 Quote Snapshot Failures:",
-    diagnostics.failedSymbols
-      .slice(0, 50)
-      .map(item => `${item.ticker} -> ${item.reason}${item.detail ? ` (${item.detail})` : ""}`)
-  );
+  if (DEBUG_SCANNER) {
+    console.log("Quote Snapshot Success:", diagnostics.successCount);
+    console.log("Quote Snapshot Failure:", diagnostics.requested - diagnostics.successCount);
+    console.log("Quote Snapshot Failure Buckets:", diagnostics.failureBuckets);
+    console.log(
+      "Top 50 Quote Snapshot Failures:",
+      diagnostics.failedSymbols
+        .slice(0, 50)
+        .map(item => `${item.ticker} -> ${item.reason}${item.detail ? ` (${item.detail})` : ""}`)
+    );
+  }
 
   return { snapshots, diagnostics };
 }
@@ -3252,12 +3257,14 @@ app.get("/api/momentum-stocks", async (req, res) => {
         volumeFiltered: 0,
         marketCapFiltered: 0
       };
-      console.log("Discovery Universe:", discoveryUniverse.length);
+      if (DEBUG_SCANNER) console.log("Discovery Universe:", discoveryUniverse.length);
       const quoteSnapshotResult = await fetchNseQuoteSnapshots(discoveryUniverse);
       const quoteSnapshots = quoteSnapshotResult.snapshots;
       const quoteDiagnostics = quoteSnapshotResult.diagnostics;
-      console.log("Quote Snapshot Success:", quoteSnapshots.size);
-      console.log("Quote Snapshot Failure:", discoveryUniverse.length - quoteSnapshots.size);
+      if (DEBUG_SCANNER) {
+        console.log("Quote Snapshot Success:", quoteSnapshots.size);
+        console.log("Quote Snapshot Failure:", discoveryUniverse.length - quoteSnapshots.size);
+      }
       const discoveryScores = await mapWithConcurrency(discoveryUniverse, LIGHTWEIGHT_API_CONCURRENCY, async (ticker) => {
         try {
           const profile = getStockProfile(ticker);
@@ -4502,23 +4509,25 @@ app.get("/api/momentum-stocks", async (req, res) => {
       candidates: count,
       estimatedWallTime: formatMs(estimateScanMs(count))
     }));
-    console.log("STAGE 2 PROFILING REPORT");
-    console.log(`Stage 2 candidates: ${candidates.length}`);
-    console.log(`Stage 2 wall time: ${formatMs(stage2WallTimeMs)}`);
-    console.log(`Passed: ${stage2Profiles.filter(profile => profile.status === "passed").length}`);
-    console.log(`Rejected: ${stage2Profiles.filter(profile => profile.status === "rejected").length}`);
-    console.log(`Failed: ${stage2Profiles.filter(profile => profile.status === "failed").length}`);
-    console.table(stage2OperationSummary);
-    console.log("Slowest 20 Stage 2 stocks");
-    console.table(slowestStocks);
-    console.log("Top 5 chart fetch delays");
-    console.table(topChartDelays);
-    console.log("Top 5 catalyst/news delays");
-    console.table(topCatalystDelays);
-    console.log("Top 5 CPU bottlenecks");
-    console.table(topCpuBottlenecks);
-    console.log("Estimated Stage 2 durations at current concurrency");
-    console.table(estimatedStage2Durations);
+    if (DEBUG_SCANNER) {
+      console.log("STAGE 2 PROFILING REPORT");
+      console.log(`Stage 2 candidates: ${candidates.length}`);
+      console.log(`Stage 2 wall time: ${formatMs(stage2WallTimeMs)}`);
+      console.log(`Passed: ${stage2Profiles.filter(profile => profile.status === "passed").length}`);
+      console.log(`Rejected: ${stage2Profiles.filter(profile => profile.status === "rejected").length}`);
+      console.log(`Failed: ${stage2Profiles.filter(profile => profile.status === "failed").length}`);
+      console.table(stage2OperationSummary);
+      console.log("Slowest 20 Stage 2 stocks");
+      console.table(slowestStocks);
+      console.log("Top 5 chart fetch delays");
+      console.table(topChartDelays);
+      console.log("Top 5 catalyst/news delays");
+      console.table(topCatalystDelays);
+      console.log("Top 5 CPU bottlenecks");
+      console.table(topCpuBottlenecks);
+      console.log("Estimated Stage 2 durations at current concurrency");
+      console.table(estimatedStage2Durations);
+    }
     const averageApiResponseTimeMs = liveDataSuccess > 0 ? Math.round(totalFetchTimeMs / liveDataSuccess) : 0;
     const scannerPerformance = updateScannerPerformanceLedger(finalRanked);
     const scanId = `scan-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
@@ -4846,7 +4855,7 @@ Format the output as a valid JSON response:
       ticker,
       action: "HOLD",
       confidence: 1,
-      reason: "Live OHLCV data is unavailable for this ticker right now. No AI analysis was generated because StockYaari does not use simulated fallback candles.",
+      reason: "Live OHLCV data is unavailable for this ticker right now. No AI analysis was generated because FinPulse does not use simulated fallback candles.",
       apiUsed: "Live Data Guard"
     });
   }
@@ -4920,11 +4929,11 @@ ensurePortAvailable(PORT).then(isAvailable => {
   if (!isAvailable) return;
   setupVite().then(() => {
     const server = app.listen(PORT, "0.0.0.0", () => {
-      console.log(`Stock Yaari backend operational on http://0.0.0.0:${PORT}`);
+      console.log(`FinPulse backend operational on http://0.0.0.0:${PORT}`);
     });
     server.on("error", (error: NodeJS.ErrnoException) => {
       if (error.code === "EADDRINUSE") {
-        console.log(`Stock Yaari dev server already running on http://localhost:${PORT}.`);
+        console.log(`FinPulse dev server already running on http://localhost:${PORT}.`);
         return;
       }
       throw error;

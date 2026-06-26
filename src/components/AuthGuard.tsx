@@ -31,7 +31,7 @@ export default function AuthGuard({ children }: { children: ReactNode }) {
 
   const title = useMemo(() => ({
     login: "Secure Login",
-    register: "Create Your StockYaari Account",
+    register: "Create Your FinPulse Account",
     forgot: "Password Recovery",
     reset: "Reset Password",
     verify: "Verify Email"
@@ -92,11 +92,11 @@ export default function AuthGuard({ children }: { children: ReactNode }) {
         <div className="relative mx-auto grid min-h-[calc(100vh-3rem)] max-w-7xl items-center gap-8 pt-10 lg:grid-cols-[minmax(0,1fr)_minmax(380px,460px)]">
           <motion.div initial={{ opacity: 0, y: 18 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.55 }} className="min-w-0">
             <div className="mb-5 inline-flex rounded-2xl border border-[#00B7FF]/30 bg-[#00B7FF]/10 px-4 py-2 text-xs font-black uppercase tracking-[0.28em] text-[#00B7FF] shadow-[0_0_40px_rgba(0,183,255,.16)]">
-              StockYaari AI Secure Terminal
+              FinPulse AI Secure Terminal
             </div>
             <h1 className="max-w-4xl text-4xl font-black leading-tight text-white md:text-6xl">Find Tomorrow's Winners Today</h1>
             <p className="mt-5 max-w-3xl text-base leading-8 text-slate-300 md:text-lg">
-              StockYaari AI scans 2200+ stocks every day and delivers high-confidence Buy, Hold and Sell opportunities using technical, fundamental and sentiment intelligence.
+              FinPulse AI scans 2200+ stocks every day and delivers high-confidence Buy, Hold and Sell opportunities using technical, fundamental and sentiment intelligence.
             </p>
 
             <div className="mt-7 grid max-w-4xl grid-cols-2 gap-3 lg:grid-cols-4">
