@@ -2700,7 +2700,7 @@ function checkRangeBounce(history: any[]): boolean {
 function normalizeSectorText(value: string) {
   return value
     .toUpperCase()
-    .replace(/[â€”â€“—–]/g, "-")
+    .replace(/[\u2013\u2014]/g, "-")
     .replace(/&/g, " AND ")
     .replace(/[^A-Z0-9]+/g, " ")
     .trim();
@@ -2867,15 +2867,15 @@ function buildLiveScannerTables(stocks: any[]) {
     const vwapConfirmed = vwap > 0 && close > vwap;
     const reasons = Array.isArray(stock.greenSignalReasons) ? [...stock.greenSignalReasons] : [];
 
-    reasons.push(adxTrending ? `✓ ADX ${adx.toFixed(0)} — strong trend` : `✗ ADX ${adx.toFixed(0)} — choppy, avoid`);
+    reasons.push(adxTrending ? `PASS: ADX ${adx.toFixed(0)} - strong trend` : `FAIL: ADX ${adx.toFixed(0)} - choppy, avoid`);
     if (rsiMomentum) {
-      reasons.push(`✓ RSI ${rsi.toFixed(0)} — momentum zone`);
+      reasons.push(`PASS: RSI ${rsi.toFixed(0)} - momentum zone`);
     } else if (rsi > 72) {
-      reasons.push(`✗ RSI ${rsi.toFixed(0)} — overbought`);
+      reasons.push(`FAIL: RSI ${rsi.toFixed(0)} - overbought`);
     } else {
-      reasons.push(`✗ RSI ${rsi.toFixed(0)} — below momentum zone`);
+      reasons.push(`FAIL: RSI ${rsi.toFixed(0)} - below momentum zone`);
     }
-    reasons.push(vwapConfirmed ? "✓ Price above VWAP — institutional zone" : "✗ Price below VWAP — weak setup");
+    reasons.push(vwapConfirmed ? "PASS: Price above VWAP - institutional zone" : "FAIL: Price below VWAP - weak setup");
 
     return {
       ...stock,
@@ -2897,7 +2897,7 @@ function buildLiveScannerTables(stocks: any[]) {
 
     if (!breakoutConfirmed) return stock;
     const reasons = Array.isArray(stock.greenSignalReasons) ? stock.greenSignalReasons : [];
-    const breakoutReason = "✓ Short-term breakout: 5D high broke 120D resistance";
+    const breakoutReason = "PASS: Short-term breakout: 5D high broke 120D resistance";
     return {
       ...stock,
       finalScore: Math.min(100, (stock.finalScore || 0) + 10),
@@ -2969,9 +2969,9 @@ function buildLiveScannerTables(stocks: any[]) {
       tierQualified;
     const reasons = Array.isArray(stock.greenSignalReasons) ? [...stock.greenSignalReasons] : [];
 
-    if (near200DayHigh) reasons.push("✓ Within 8% of 200-day resistance");
-    else reasons.push("✗ Not near 200-day high yet");
-    if (rvolQualified) reasons.push(`✓ RVOL confirmed: ${rvol.toFixed(2)}x today`);
+    if (near200DayHigh) reasons.push("PASS: Within 8% of 200-day resistance");
+    else reasons.push("FAIL: Not near 200-day high yet");
+    if (rvolQualified) reasons.push(`PASS: RVOL confirmed: ${rvol.toFixed(2)}x today`);
 
     return {
       ...stock,
@@ -3972,16 +3972,16 @@ app.get("/api/momentum-stocks", async (req, res) => {
                 ? "Weak Signal"
                 : "No Signal";
           const greenSignalReasons = [
-            greenVolumeScore > 0 ? `✓ RVOL ${volRatio.toFixed(2)}x confirms volume expansion` : "✗ RVOL below participation threshold",
-            greenRelativeStrengthScore > 0 ? "✓ Relative strength is outperforming Nifty" : "✗ Relative strength is not outperforming Nifty",
-            greenBreakoutScore >= 20 ? "✓ 20-day breakout confirmed" : greenBreakoutScore > 0 ? "✓ Price is within 1% of 20-day breakout" : "✗ No 20-day breakout proximity",
-            greenTrendScore > 0 ? "✓ Price trend is aligned above key EMAs" : "✗ EMA trend alignment unavailable",
-            greenCandlestickScore > 0 ? `✓ ${candlestickSignal.currentCandlestickPattern} detected` : "✗ Candlestick pattern unavailable",
-            greenInstitutionalScore > 0 ? "✓ Delivery or accumulation proxy supportive" : "✗ Delivery accumulation not confirmed",
-            greenVwapReclaim ? "✓ VWAP reclaim entry trigger" : "✗ VWAP reclaim not triggered",
-            greenEmaFastSlowCross ? "✓ EMA9 crossed above EMA21" : "✗ EMA9/EMA21 crossover not triggered",
-            greenOrbBreakout ? "✓ Opening range breakout trigger" : "✗ Opening range breakout not triggered",
-            greenRangeBounce ? "✓ Range bounce near support" : "✗ Range bounce not triggered"
+            greenVolumeScore > 0 ? `PASS: RVOL ${volRatio.toFixed(2)}x confirms volume expansion` : "FAIL: RVOL below participation threshold",
+            greenRelativeStrengthScore > 0 ? "PASS: Relative strength is outperforming Nifty" : "FAIL: Relative strength is not outperforming Nifty",
+            greenBreakoutScore >= 20 ? "PASS: 20-day breakout confirmed" : greenBreakoutScore > 0 ? "PASS: Price is within 1% of 20-day breakout" : "FAIL: No 20-day breakout proximity",
+            greenTrendScore > 0 ? "PASS: Price trend is aligned above key EMAs" : "FAIL: EMA trend alignment unavailable",
+            greenCandlestickScore > 0 ? `PASS: ${candlestickSignal.currentCandlestickPattern} detected` : "FAIL: Candlestick pattern unavailable",
+            greenInstitutionalScore > 0 ? "PASS: Delivery or accumulation proxy supportive" : "FAIL: Delivery accumulation not confirmed",
+            greenVwapReclaim ? "PASS: VWAP reclaim entry trigger" : "FAIL: VWAP reclaim not triggered",
+            greenEmaFastSlowCross ? "PASS: EMA9 crossed above EMA21" : "FAIL: EMA9/EMA21 crossover not triggered",
+            greenOrbBreakout ? "PASS: Opening range breakout trigger" : "FAIL: Opening range breakout not triggered",
+            greenRangeBounce ? "PASS: Range bounce near support" : "FAIL: Range bounce not triggered"
           ];
 
           // Early stage breakout probability

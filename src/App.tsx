@@ -1059,6 +1059,8 @@ export default function App() {
     );
   }
 
+  // TODO: This legacy workspace is currently bypassed by the PremiumStockIntelligence return above.
+  // Keep it dormant until the alternate dashboard path is intentionally consolidated or removed.
   return (
     <div className="min-h-screen max-w-full bg-[#080B12] text-[#E0E0E0] flex flex-col font-sans antialiased" id="main-application-frame">
       {accountControls}

@@ -1135,6 +1135,14 @@ function getGreenSignalColor(score?: number) {
   return "bg-gray-500";
 }
 
+function isPositiveReason(reason: string) {
+  return reason.startsWith("✓") || reason.toUpperCase().startsWith("PASS:");
+}
+
+function isNegativeReason(reason: string) {
+  return reason.startsWith("✗") || reason.toUpperCase().startsWith("FAIL:");
+}
+
 function getSmartRefreshMs() {
   const now = new Date();
   const minutes = now.getHours() * 60 + now.getMinutes();
@@ -2098,8 +2106,10 @@ export default function PremiumStockIntelligence({
   const chatResponseCacheRef = useRef<Record<string, string>>({});
   const [scannerData, setScannerData] = useState<ScannerResponse | null>(null);
   const [scannerLoading, setScannerLoading] = useState(false);
+  const [scannerRefreshing, setScannerRefreshing] = useState(false);
   const [scannerError, setScannerError] = useState<string | null>(null);
   const [lastScannerSync, setLastScannerSync] = useState<string | null>(null);
+  const scannerRefreshInFlightRef = useRef(false);
   const [dashboardPreviewStock, setDashboardPreviewStock] = useState<StockData | null>(null);
   const [selectedBearTicker, setSelectedBearTicker] = useState(bearSignals[0].ticker);
   const [bearCopilotExpanded, setBearCopilotExpanded] = useState(false);
@@ -2248,6 +2258,9 @@ export default function PremiumStockIntelligence({
   }, [query]);
 
   const fetchMomentumScanner = async (silent = false) => {
+    if (scannerRefreshInFlightRef.current) return false;
+    scannerRefreshInFlightRef.current = true;
+    setScannerRefreshing(true);
     try {
       if (!silent) setScannerLoading(true);
       setScannerError(null);
@@ -2261,9 +2274,13 @@ export default function PremiumStockIntelligence({
       const result: ScannerResponse = await res.json();
       setScannerData(result);
       setLastScannerSync(new Date().toLocaleTimeString());
+      return true;
     } catch (error) {
       setScannerError(error instanceof Error ? error.message : "Momentum scanner sync failed");
+      return false;
     } finally {
+      scannerRefreshInFlightRef.current = false;
+      setScannerRefreshing(false);
       setScannerLoading(false);
     }
   };
@@ -2272,16 +2289,18 @@ export default function PremiumStockIntelligence({
     let stopped = false;
     let timeoutId: number | undefined;
 
+    // Scanner calls can run longer than the refresh interval on busy market data.
+    // Schedule the next cycle only after the current one finishes so requests never overlap.
     const scheduleNextScan = () => {
-      timeoutId = window.setTimeout(() => {
+      timeoutId = window.setTimeout(async () => {
         if (stopped) return;
-        fetchMomentumScanner(true);
-        onRefresh();
-        scheduleNextScan();
+        const completedScan = await fetchMomentumScanner(true);
+        if (completedScan && !stopped) onRefresh();
+        if (!stopped) scheduleNextScan();
       }, getSmartRefreshMs());
     };
 
-    fetchMomentumScanner(false);
+    void fetchMomentumScanner(false);
     scheduleNextScan();
     return () => {
       stopped = true;
@@ -2361,6 +2380,16 @@ export default function PremiumStockIntelligence({
     }
   };
   const compactPickBaseRows = useMemo(() => getActiveTabStocks().map(normalizeScannerToPick), [scannerData, activeTopPicksTab]);
+  const scannerStatusLabel = scannerRefreshing
+    ? "Refreshing scanner"
+    : scannerData?.cacheState?.servedFromCache
+      ? "Cached scanner data"
+      : scannerData
+        ? "Fresh scanner data"
+        : "Scanner not loaded";
+  const scannerStatusDetail = scannerData
+    ? `${scannerData.passedCount} passed from ${scannerData.scannedCount} scanned`
+    : "Run Scan to load live candidates";
   const weeklyGateDiagnostics = useMemo(() => {
     const counts = { gate1WeeklyRvol: 0, gate2WeeklyClv: 0, gate3WeeklyTrend: 0 };
     const first20Failures: Array<{ symbol: string; gate: string; reason: string }> = [];
@@ -2392,7 +2421,9 @@ export default function PremiumStockIntelligence({
   }, [compactPickBaseRows]);
   useEffect(() => {
     if (!scannerData) return;
-    console.log("[Weekly Swing Gate Diagnostics]", weeklyGateDiagnostics);
+    if (localStorage.getItem("DEBUG_SCANNER") === "true") {
+      console.log("[Weekly Swing Gate Diagnostics]", weeklyGateDiagnostics);
+    }
   }, [scannerData?.timestamp, weeklyGateDiagnostics]);
   const compactTabRows = compactPickBaseRows;
   const selectedTopPickRow = selectedTopPickSymbol
@@ -3464,15 +3495,23 @@ export default function PremiumStockIntelligence({
                   <h2 className="text-2xl font-bold text-white">Top Picks Scanner</h2>
                   <p className="mt-1 text-xs text-gray-400">Compact ranked table with inline catalyst and diagnose panels. Live scanner data is used when available.</p>
                 </div>
-                <div className="flex items-center gap-3">
+                <div className="flex flex-wrap items-center justify-end gap-3">
+                  <div className="text-right">
+                    <p className={`text-xs font-black uppercase tracking-widest ${scannerRefreshing ? "text-amber-300" : scannerData?.cacheState?.servedFromCache ? "text-cyan-300" : scannerData ? "text-emerald-300" : "text-slate-500"}`}>
+                      {scannerStatusLabel}
+                    </p>
+                    <p className="text-[11px] text-gray-500">
+                      {lastScannerSync ? `Last completed: ${lastScannerSync}` : scannerStatusDetail}
+                      {lastScannerSync && <span className="ml-2">{scannerStatusDetail}</span>}
+                    </p>
+                  </div>
                   <button
                     onClick={() => fetchMomentumScanner(false)}
-                    disabled={scannerLoading}
+                    disabled={scannerLoading || scannerRefreshing}
                     className="shrink-0 rounded-lg bg-cyan-500 px-4 py-2 text-sm font-bold text-black transition-all hover:bg-cyan-400 disabled:cursor-not-allowed disabled:opacity-60"
                   >
-                    {scannerLoading ? "Scanning..." : "Run Scan"}
+                    {scannerLoading || scannerRefreshing ? "Scanning..." : "Run Scan"}
                   </button>
-                  {lastScannerSync && <span className="text-xs text-gray-500">Last scan: {lastScannerSync}</span>}
                 </div>
               </div>
 
@@ -3538,7 +3577,11 @@ export default function PremiumStockIntelligence({
                       {compactTabRows.length === 0 ? (
                         <tr>
                           <td colSpan={12} className="px-3 py-8 text-center text-gray-600">
-                            {scannerLoading ? "Scanning market..." : "Click Run Scan to load results"}
+                            {scannerLoading
+                              ? "Scanning market..."
+                              : scannerData
+                                ? `No ${topPicksTabs.find(tab => tab.id === activeTopPicksTab)?.label.replace(/^[^\s]+\s*/, "") || "stocks"} passed this tab. Try another tab or rerun scan after the next refresh.`
+                                : "Click Run Scan to load results"}
                           </td>
                         </tr>
                       ) : (
@@ -3715,7 +3758,7 @@ export default function PremiumStockIntelligence({
                     {(selectedTopPickRow.greenSignalReasons?.length ?? 0) > 0 && (
                       <div className="mt-2 flex flex-wrap gap-1">
                         {selectedTopPickRow.greenSignalReasons?.slice(0, 4).map((reason, index) => (
-                          <span key={`${reason}-${index}`} className={`rounded-lg border px-2 py-1 text-[9px] font-black ${reason.startsWith("✓") ? "border-emerald-400/20 text-emerald-300" : "border-white/10 text-slate-500"}`}>
+                          <span key={`${reason}-${index}`} className={`rounded-lg border px-2 py-1 text-[9px] font-black ${isPositiveReason(reason) ? "border-emerald-400/20 text-emerald-300" : isNegativeReason(reason) ? "border-red-400/15 text-slate-500" : "border-white/10 text-slate-500"}`}>
                             {reason}
                           </span>
                         ))}
@@ -3754,7 +3797,7 @@ export default function PremiumStockIntelligence({
 
                   <div className="mt-4 grid grid-cols-2 gap-2 text-xs">
                     <div className="rounded-xl bg-white/[0.04] p-3"><span className="block text-slate-500">RVOL</span><strong className="text-white">{selectedTopPickRow.rvol.toFixed(2)}x</strong></div>
-                    <div className="rounded-xl bg-white/[0.04] p-3"><span className="block text-slate-500">Delivery</span><strong className="text-white">{(selectedTopPickRow.delivery ?? 0).toFixed(1)}%</strong></div>
+                    <div className="rounded-xl bg-white/[0.04] p-3"><span className="block text-slate-500">Accum Proxy</span><strong className="text-white">{(selectedTopPickRow.delivery ?? 0).toFixed(1)}%</strong></div>
                     <div className="rounded-xl bg-white/[0.04] p-3"><span className="block text-slate-500">CLV</span><strong className="text-white">{(selectedTopPickRow.clv ?? 0).toFixed(2)}</strong></div>
                     <div className="rounded-xl bg-white/[0.04] p-3"><span className="block text-slate-500">R:R</span><strong className="text-white">{(selectedTopPickRow.rr ?? 0).toFixed(1)}:1</strong></div>
                   </div>
@@ -4560,7 +4603,7 @@ export default function PremiumStockIntelligence({
                           {(activeScannerStock?.greenSignalReasons?.length ?? 0) > 0 && (
                             <div className="mt-2 flex flex-col gap-1">
                               {activeScannerStock?.greenSignalReasons?.map((reason, index) => {
-                                const positive = reason.startsWith("✓");
+                                const positive = isPositiveReason(reason);
                                 return (
                                   <div
                                     key={`${reason}-${index}`}
