@@ -24,7 +24,6 @@
     "noEmit": true
   },
   "include": [
-    "server.ts",
     "vite.config.ts",
     "src"
   ],
