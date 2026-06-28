@@ -2,6 +2,7 @@ import { ReactNode, useMemo, useState } from "react";
 import { motion } from "motion/react";
 import { useAuth } from "../auth/AuthContext";
 import AuthHeroScene from "./AuthHeroScene";
+import FinPulseLoginExperience from "./FinPulseLoginExperience";
 import ForgotPassword from "../pages/ForgotPassword";
 import Login from "../pages/Login";
 import Register from "../pages/Register";
@@ -46,6 +47,15 @@ export default function AuthGuard({ children }: { children: ReactNode }) {
     const isAuthPath = ["/login", "/register", "/forgot-password", "/reset-password", "/verify-email"].some(authPath => path.startsWith(authPath));
     if (isAuthPath) window.history.replaceState(null, "", "/");
     return <>{children}</>;
+  }
+
+  if (screen === "login") {
+    return (
+      <FinPulseLoginExperience
+        onForgot={() => navigateAuth("forgot")}
+        onRegister={() => navigateAuth("register")}
+      />
+    );
   }
 
   const stats = [

@@ -61,11 +61,15 @@ async function fetchLivePrice(symbol: string): Promise<number> {
 
 async function getLockedPortfolio(client: PoolClient, userId: string) {
   const result = await client.query(
-    "SELECT * FROM paper_portfolio WHERE user_id = $1 FOR UPDATE",
+    `INSERT INTO paper_portfolio (user_id, virtual_balance, leverage)
+     VALUES ($1, 0, 3)
+     ON CONFLICT (user_id) DO UPDATE SET leverage = EXCLUDED.leverage
+     RETURNING *`,
     [userId]
   );
-  if (!result.rows[0]) throw new Error("Paper portfolio not found");
-  return result.rows[0];
+  const wallet = await client.query("SELECT * FROM portfolios WHERE user_id = $1 FOR UPDATE", [userId]);
+  if (!wallet.rows[0]) throw new Error("Portfolio not found");
+  return { paperPortfolio: result.rows[0], wallet: wallet.rows[0] };
 }
 
 export async function placePaperOrder(userId: string, symbol: string, type: PaperOrderType, quantity: number) {
@@ -80,13 +84,15 @@ export async function placePaperOrder(userId: string, symbol: string, type: Pape
 
   try {
     await client.query("BEGIN");
-    const portfolio = await getLockedPortfolio(client, userId);
+    const locked = await getLockedPortfolio(client, userId);
+    const portfolio = locked.paperPortfolio;
+    const wallet = locked.wallet;
     const portfolioId = portfolio.id as string;
 
     if (type === "BUY" || type === "SHORT") {
       const marginRequired = (quantity * livePrice) / 3;
-      const virtualBalance = Number(portfolio.virtual_balance);
-      if (virtualBalance < marginRequired) throw new Error("Insufficient paper margin");
+      const availableCash = Number(wallet.cash_balance);
+      if (availableCash < marginRequired) throw new Error("Insufficient intraday margin");
       const positionType = type === "BUY" ? "LONG" : "SHORT";
 
       const positionResult = await client.query(
@@ -104,8 +110,8 @@ export async function placePaperOrder(userId: string, symbol: string, type: Pape
         [portfolioId, normalizedSymbol, type, quantity, livePrice]
       );
       await client.query(
-        "UPDATE paper_portfolio SET virtual_balance = virtual_balance - $1 WHERE id = $2",
-        [marginRequired, portfolioId]
+        "UPDATE portfolios SET cash_balance = cash_balance - $1 WHERE user_id = $2",
+        [marginRequired, userId]
       );
       await client.query("COMMIT");
       return { position: positionResult.rows[0], trade: tradeResult.rows[0], marginRequired, livePrice };
@@ -153,8 +159,8 @@ export async function placePaperOrder(userId: string, symbol: string, type: Pape
       [portfolioId, normalizedSymbol, type, quantity, livePrice, brokerage, grossRealisedPnl]
     );
     await client.query(
-      "UPDATE paper_portfolio SET virtual_balance = virtual_balance + $1 WHERE id = $2",
-      [marginReleased + grossRealisedPnl - brokerage, portfolioId]
+      "UPDATE portfolios SET cash_balance = cash_balance + $1 WHERE user_id = $2",
+      [marginReleased + grossRealisedPnl - brokerage, userId]
     );
     await client.query("COMMIT");
     return {

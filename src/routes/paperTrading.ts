@@ -1,5 +1,6 @@
 import { Request, Response, Router } from "express";
 import type { PoolClient } from "pg";
+import { requireAuth, requireCsrf } from "../auth/auth.middleware";
 import {
   getPaperTradingPool,
   PaperOrderType,
@@ -9,31 +10,20 @@ import {
 
 const paperTradingRouter = Router();
 
-function getUserId(req: Request): string {
-  const userId = String(req.body?.userId || req.query.userId || req.header("x-user-id") || "").trim();
-  if (!userId) throw new Error("userId is required");
-  return userId;
-}
-
 function sendPaperError(res: Response, error: unknown) {
   const message = error instanceof Error ? error.message : "Paper trading request failed";
   const status = message.includes("DATABASE_URL") ? 503 : 400;
-  return res.status(status).json({ error: message });
+  return res.status(status).json({ error: status === 503 ? "Trading database is temporarily unavailable" : message });
 }
 
-paperTradingRouter.post("/order", async (req, res) => {
+paperTradingRouter.use(requireAuth);
+
+paperTradingRouter.post("/order", requireCsrf, async (req, res) => {
   try {
-    const userId = getUserId(req);
+    const userId = req.user!.id;
     const symbol = String(req.body?.symbol || "").trim();
     const type = String(req.body?.type || "").toUpperCase() as PaperOrderType;
     const quantity = Number(req.body?.quantity);
-    const sharedCash = Number(req.body?.sharedCash);
-    if (Number.isFinite(sharedCash) && sharedCash >= 0) {
-      await getPaperTradingPool().query(
-        "UPDATE paper_portfolio SET virtual_balance = $1 WHERE user_id = $2",
-        [sharedCash, userId]
-      );
-    }
     const result = await placePaperOrder(userId, symbol, type, quantity);
     return res.status(201).json(result);
   } catch (error) {
@@ -43,9 +33,20 @@ paperTradingRouter.post("/order", async (req, res) => {
 
 paperTradingRouter.get("/portfolio", async (req, res) => {
   try {
-    const userId = getUserId(req);
+    const userId = req.user!.id;
     const pool = getPaperTradingPool();
-    const portfolioResult = await pool.query("SELECT * FROM paper_portfolio WHERE user_id = $1", [userId]);
+    const portfolioResult = await pool.query(
+      `WITH ensured AS (
+        INSERT INTO paper_portfolio (user_id, virtual_balance, leverage)
+        VALUES ($1, 0, 3)
+        ON CONFLICT (user_id) DO UPDATE SET leverage = EXCLUDED.leverage
+        RETURNING *
+      )
+      SELECT ensured.*, p.cash_balance AS shared_cash_balance
+       FROM ensured
+       JOIN portfolios p ON p.user_id = ensured.user_id`,
+      [userId]
+    );
     const portfolio = portfolioResult.rows[0];
     if (!portfolio) return res.status(404).json({ error: "Paper portfolio not found" });
     const [positionsResult, tradesResult] = await Promise.all([
@@ -66,7 +67,7 @@ paperTradingRouter.get("/portfolio", async (req, res) => {
 
 paperTradingRouter.get("/pnl/update", async (req, res) => {
   try {
-    const userId = getUserId(req);
+    const userId = req.user!.id;
     const positions = await updateUnrealisedPnL(userId);
     return res.json({ positions });
   } catch (error) {
@@ -74,12 +75,12 @@ paperTradingRouter.get("/pnl/update", async (req, res) => {
   }
 });
 
-paperTradingRouter.post("/reset", async (req, res) => {
+paperTradingRouter.post("/reset", requireCsrf, async (req, res) => {
   let client: PoolClient | null = null;
   try {
     const pool = getPaperTradingPool();
     client = await pool.connect();
-    const userId = getUserId(req);
+    const userId = req.user!.id;
     await client.query("BEGIN");
     const portfolioResult = await client.query(
       "SELECT id FROM paper_portfolio WHERE user_id = $1 FOR UPDATE",
@@ -92,9 +93,20 @@ paperTradingRouter.post("/reset", async (req, res) => {
       [portfolio.id]
     );
     const resetBalance = 150000;
-    const updated = await client.query(
+    await client.query(
+      "UPDATE portfolios SET cash_balance = $1 WHERE user_id = $2",
+      [resetBalance, userId]
+    );
+    await client.query(
       "UPDATE paper_portfolio SET virtual_balance = $1 WHERE id = $2 RETURNING *",
       [resetBalance, portfolio.id]
+    );
+    const updated = await client.query(
+      `SELECT pp.*, p.cash_balance AS shared_cash_balance
+       FROM paper_portfolio pp
+       JOIN portfolios p ON p.user_id = pp.user_id
+       WHERE pp.id = $1`,
+      [portfolio.id]
     );
     await client.query("COMMIT");
     return res.json({ portfolio: updated.rows[0], openPositions: [] });

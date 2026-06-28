@@ -14,9 +14,16 @@ import transactionsRouter from "./src/transactions/transactions.routes";
 import watchlistRouter from "./src/watchlist/watchlist.routes";
 import paperTradingRouter from "./src/routes/paperTrading";
 import { startSquareOffCron } from "./src/cron/squareOffCron";
+import orderRouter from "./src/orders/order.routes";
+import { startLimitOrderMonitor } from "./src/orders/order.service";
+import { getDatabaseHealth, hasDatabaseConfig } from "./src/db/pool";
 
 // Load environment variables
 dotenv.config();
+
+if (!hasDatabaseConfig()) {
+  console.warn("[WARN] DATABASE_URL not configured - authenticated trading is unavailable until the AWS database secret is supplied.");
+}
 
 const app = express();
 const PORT = 3000;
@@ -125,6 +132,7 @@ const priceDataCache = new Map<string, CacheEntry<any[]>>();
 const indicatorCache = new Map<string, CacheEntry<any>>();
 const discoveryCache = new Map<string, CacheEntry<any>>();
 const scannerResultCache = new Map<string, CacheEntry<any>>();
+const currentActiveScannerSnapshots = new Map<string, any>();
 const sectorHeatmapCache = new Map<string, CacheEntry<any[]>>();
 const nseUniverseCache = new Map<string, CacheEntry<string[]>>();
 const providerUsageByTicker = new Map<string, string>();
@@ -1205,7 +1213,9 @@ app.use("/api/portfolio", portfolioRouter);
 app.use("/api/watchlist", watchlistRouter);
 app.use("/api/transactions", transactionsRouter);
 app.use("/api/paper", paperTradingRouter);
+app.use("/api/orders", orderRouter);
 startSquareOffCron();
+startLimitOrderMonitor();
 
 // Initialize Gemini Client
 const geminiApiKey = process.env.GEMINI_API_KEY || "";
@@ -2797,6 +2807,40 @@ function getMarketOpenMinutes() {
   return istMinutes - (9 * 60 + 15);
 }
 
+function getMarketSession(now = new Date()) {
+  const istMs = now.getTime() + 330 * 60 * 1000;
+  const istDate = new Date(istMs);
+  const day = istDate.getUTCDay();
+  const minutes = istDate.getUTCHours() * 60 + istDate.getUTCMinutes();
+  const marketOpen = 9 * 60 + 15;
+  const marketClose = 15 * 60 + 30;
+  const isTradingDay = day >= 1 && day <= 5;
+  const isOpen = isTradingDay && minutes >= marketOpen && minutes <= marketClose;
+  const isPreOpen = isTradingDay && minutes < marketOpen;
+  const isAfterClose = isTradingDay && minutes > marketClose;
+  const phase = isOpen ? "OPEN" : isPreOpen ? "PRE_OPEN" : isAfterClose ? "AFTER_CLOSE" : "CLOSED";
+
+  return {
+    isOpen,
+    isTradingDay,
+    isPreOpen,
+    isAfterClose,
+    phase,
+    statusLabel: isOpen ? "Market Open" : "Market Closed",
+    shouldAutoRefresh: isOpen,
+    freezeScanner: !isOpen,
+    checkedAt: now.toISOString(),
+    timezone: "Asia/Kolkata",
+    reason: isOpen
+      ? "NSE regular session is active."
+      : isPreOpen
+        ? "NSE regular session has not opened yet."
+        : isAfterClose
+          ? "NSE regular session is closed; latest validated snapshot is frozen."
+          : "NSE regular session is closed for the weekend."
+  };
+}
+
 const getMinRvol = (baseRvol: number): number => {
   try {
     const minsOpen = getMarketOpenMinutes();
@@ -3197,6 +3241,7 @@ app.get("/api/momentum-stocks", async (req, res) => {
     const discoveryCacheKey = userUniverse.sort().join("|") || "default";
     const scannerCacheKey = `momentum:v2:${discoveryCacheKey}`;
     const forceRefresh = String(req.query.force || "").toLowerCase() === "true";
+    const marketSession = getMarketSession();
     const cachedScannerResult = forceRefresh
       ? null
       : readCache(scannerResultCache, scannerCacheKey, SCANNER_RESULT_CACHE_TTL_MS);
@@ -3211,6 +3256,33 @@ app.get("/api/momentum-stocks", async (req, res) => {
           ...(cachedScannerResult.cacheState || {}),
           servedFromCache: true,
           fullScanTtlSeconds: SCANNER_RESULT_CACHE_TTL_MS / 1000,
+          servedAt: new Date().toISOString()
+        },
+        marketSession,
+        scannerLifecycle: {
+          state: marketSession.isOpen ? "ACTIVE" : "FROZEN",
+          message: marketSession.isOpen ? "Serving cached active scanner snapshot." : "Market closed. Serving latest validated frozen snapshot."
+        },
+        runtimeHealth: getRuntimeHealth()
+      });
+      return;
+    }
+
+    const activeSnapshot = currentActiveScannerSnapshots.get(scannerCacheKey);
+    if (!marketSession.isOpen && activeSnapshot && !forceRefresh) {
+      const frozenScanId = activeSnapshot.scanId || `scan-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+      queueCatalystsForScan(frozenScanId, activeSnapshot.results || []);
+      res.json({
+        ...activeSnapshot,
+        scanId: frozenScanId,
+        marketSession,
+        scannerLifecycle: {
+          state: "FROZEN",
+          message: "Market closed. Scanner is stopped and the latest validated snapshot is frozen."
+        },
+        cacheState: {
+          ...(activeSnapshot.cacheState || {}),
+          servedFromActiveSnapshot: true,
           servedAt: new Date().toISOString()
         },
         runtimeHealth: getRuntimeHealth()
@@ -4535,6 +4607,7 @@ app.get("/api/momentum-stocks", async (req, res) => {
     const responseTimestamp = new Date().toISOString();
     const responseMarketOpenMins = getMarketOpenMinutes();
     const responseEarlyMarket = responseMarketOpenMins >= 0 && responseMarketOpenMins < 45;
+    const responseMarketSession = getMarketSession();
 
     const scannerResponse = {
       scanId,
@@ -4542,6 +4615,13 @@ app.get("/api/momentum-stocks", async (req, res) => {
       earlyMarket: responseEarlyMarket,
       scanMode: responseEarlyMarket ? "Early market mode" : "Full filter mode",
       lastScanDisplay: `Last scan: ${new Date(responseTimestamp).toLocaleTimeString("en-IN", { timeZone: "Asia/Kolkata" })} — ${responseEarlyMarket ? "Early market mode" : "Full filter mode"}`,
+      marketSession: responseMarketSession,
+      scannerLifecycle: {
+        state: responseMarketSession.isOpen ? "ACTIVE" : "FROZEN",
+        message: responseMarketSession.isOpen
+          ? "Market open. Snapshot validated and scanner remains active."
+          : "Market closed. Final validated scan saved and scanner is frozen."
+      },
       scannedCount: candidates.length,
       passedCount: finalRanked.length,
       cacheState: {
@@ -4662,6 +4742,7 @@ app.get("/api/momentum-stocks", async (req, res) => {
       : 1;
     if (scannerQuoteSuccessRate >= 0.1) {
       writeCache(scannerResultCache, scannerCacheKey, scannerResponse);
+      currentActiveScannerSnapshots.set(scannerCacheKey, scannerResponse);
     } else {
       console.warn(`Skipping scanner result cache because Stage 1 quote success rate is ${(scannerQuoteSuccessRate * 100).toFixed(1)}%`);
     }
@@ -4902,8 +4983,14 @@ app.get("/api/catalyst-status/:scanId", (req, res) => {
   });
 });
 
-app.get("/api/health", (_req, res) => {
-  res.json(getRuntimeHealth());
+app.get("/api/health", async (_req, res) => {
+  const database = await getDatabaseHealth();
+  res.json({
+    ...getRuntimeHealth(),
+    server: "healthy",
+    database: database.status,
+    ...(database.message ? { message: database.message } : {})
+  });
 });
 
 // Serve frontend build output or hook into Vite dev server

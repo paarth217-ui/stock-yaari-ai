@@ -30,8 +30,9 @@ import {
 } from "lucide-react";
 import { Holding, MarketSummary, StockData } from "../types";
 import { useAuth } from "../auth/AuthContext";
-import PaperOrderModal, { PaperOrderDirection } from "./paperTrading/PaperOrderModal";
+import PaperOrderModal, { PaperOrderDirection, PaperProductType } from "./paperTrading/PaperOrderModal";
 import PaperTradingPage, { PaperUiPosition, PaperUiTrade } from "../pages/PaperTrading";
+import PendingOrdersPanel from "./PendingOrdersPanel";
 import { calculatePartialSell } from "../services/positionMath";
 
 interface Props {
@@ -454,6 +455,23 @@ interface ScannerResponse {
   timestamp: string;
   scannedCount: number;
   passedCount: number;
+  marketSession?: {
+    isOpen: boolean;
+    isTradingDay: boolean;
+    isPreOpen: boolean;
+    isAfterClose: boolean;
+    phase: "OPEN" | "PRE_OPEN" | "AFTER_CLOSE" | "CLOSED";
+    statusLabel: string;
+    shouldAutoRefresh: boolean;
+    freezeScanner: boolean;
+    checkedAt: string;
+    timezone: string;
+    reason: string;
+  };
+  scannerLifecycle?: {
+    state: "ACTIVE" | "FROZEN";
+    message: string;
+  };
   cacheState?: {
     servedFromCache: boolean;
     fullScanTtlSeconds: number;
@@ -1143,12 +1161,34 @@ function isNegativeReason(reason: string) {
   return reason.startsWith("✗") || reason.toUpperCase().startsWith("FAIL:");
 }
 
-function getSmartRefreshMs() {
-  const now = new Date();
-  const minutes = now.getHours() * 60 + now.getMinutes();
+function getLocalNseMarketSession(now = new Date()) {
+  const istMs = now.getTime() + 330 * 60 * 1000;
+  const istDate = new Date(istMs);
+  const day = istDate.getUTCDay();
+  const minutes = istDate.getUTCHours() * 60 + istDate.getUTCMinutes();
   const marketOpen = 9 * 60 + 15;
   const marketClose = 15 * 60 + 30;
-  if (minutes >= marketOpen && minutes <= marketClose) return 20 * 1000;
+  const isTradingDay = day >= 1 && day <= 5;
+  const isOpen = isTradingDay && minutes >= marketOpen && minutes <= marketClose;
+  const isPreOpen = isTradingDay && minutes < marketOpen;
+  const isAfterClose = isTradingDay && minutes > marketClose;
+
+  return {
+    isOpen,
+    statusLabel: isOpen ? "Market Open" : "Market Closed",
+    checkedAt: now.toISOString(),
+    reason: isOpen
+      ? "NSE regular session is active."
+      : isPreOpen
+        ? "NSE regular session has not opened yet."
+        : isAfterClose
+          ? "NSE regular session is closed."
+          : "NSE regular session is closed for the weekend."
+  };
+}
+
+function getSmartRefreshMs() {
+  if (getLocalNseMarketSession().isOpen) return 20 * 1000;
   return 60 * 1000;
 }
 
@@ -2126,9 +2166,8 @@ export default function PremiumStockIntelligence({
   const [selectedTopPickSymbol, setSelectedTopPickSymbol] = useState<string | null>(null);
   const [catalystCache, setCatalystCache] = useState<Record<string, string>>({});
   const [loadingCatalyst, setLoadingCatalyst] = useState<string | null>(null);
-  const [paperTradingUserId] = useState(getPaperTradingUserId);
   const [paperPortfolioRefresh, setPaperPortfolioRefresh] = useState(0);
-  const [paperOrder, setPaperOrder] = useState<{ symbol: string; direction: PaperOrderDirection; price: number } | null>(null);
+  const [paperOrder, setPaperOrder] = useState<{ symbol: string; direction: PaperOrderDirection; productType: PaperProductType; price: number } | null>(null);
   const [buyChoice, setBuyChoice] = useState<{ symbol: string; price: number } | null>(null);
   const [localPaperPositions, setLocalPaperPositions] = useState<PaperUiPosition[]>([]);
   const [localPaperTrades, setLocalPaperTrades] = useState<PaperUiTrade[]>([]);
@@ -2258,7 +2297,7 @@ export default function PremiumStockIntelligence({
   }, [query]);
 
   const fetchMomentumScanner = async (silent = false) => {
-    if (scannerRefreshInFlightRef.current) return false;
+    if (scannerRefreshInFlightRef.current) return null;
     scannerRefreshInFlightRef.current = true;
     setScannerRefreshing(true);
     try {
@@ -2274,10 +2313,10 @@ export default function PremiumStockIntelligence({
       const result: ScannerResponse = await res.json();
       setScannerData(result);
       setLastScannerSync(new Date().toLocaleTimeString());
-      return true;
+      return result;
     } catch (error) {
       setScannerError(error instanceof Error ? error.message : "Momentum scanner sync failed");
-      return false;
+      return null;
     } finally {
       scannerRefreshInFlightRef.current = false;
       setScannerRefreshing(false);
@@ -2295,13 +2334,18 @@ export default function PremiumStockIntelligence({
       timeoutId = window.setTimeout(async () => {
         if (stopped) return;
         const completedScan = await fetchMomentumScanner(true);
-        if (completedScan && !stopped) onRefresh();
-        if (!stopped) scheduleNextScan();
+        const scannerShouldContinue = completedScan?.marketSession?.shouldAutoRefresh ?? true;
+        if (completedScan && scannerShouldContinue && !stopped) onRefresh();
+        if (!stopped && scannerShouldContinue) scheduleNextScan();
       }, getSmartRefreshMs());
     };
 
-    void fetchMomentumScanner(false);
-    scheduleNextScan();
+    void (async () => {
+      const initialScan = await fetchMomentumScanner(false);
+      if (!stopped && (initialScan?.marketSession?.shouldAutoRefresh ?? true)) {
+        scheduleNextScan();
+      }
+    })();
     return () => {
       stopped = true;
       if (timeoutId) window.clearTimeout(timeoutId);
@@ -2382,6 +2426,8 @@ export default function PremiumStockIntelligence({
   const compactPickBaseRows = useMemo(() => getActiveTabStocks().map(normalizeScannerToPick), [scannerData, activeTopPicksTab]);
   const scannerStatusLabel = scannerRefreshing
     ? "Refreshing scanner"
+    : scannerData?.marketSession && !scannerData.marketSession.isOpen
+      ? "Market closed - snapshot frozen"
     : scannerData?.cacheState?.servedFromCache
       ? "Cached scanner data"
       : scannerData
@@ -2390,6 +2436,11 @@ export default function PremiumStockIntelligence({
   const scannerStatusDetail = scannerData
     ? `${scannerData.passedCount} passed from ${scannerData.scannedCount} scanned`
     : "Run Scan to load live candidates";
+  const localMarketSession = getLocalNseMarketSession();
+  const marketIsOpen = scannerData?.marketSession?.isOpen ?? localMarketSession.isOpen;
+  const marketStatusLabel = scannerData?.marketSession?.statusLabel || localMarketSession.statusLabel;
+  const marketStatusReason = scannerData?.marketSession?.reason || localMarketSession.reason;
+  const scannerLifecycleMessage = scannerData?.scannerLifecycle?.message;
   const weeklyGateDiagnostics = useMemo(() => {
     const counts = { gate1WeeklyRvol: 0, gate2WeeklyClv: 0, gate3WeeklyTrend: 0 };
     const first20Failures: Array<{ symbol: string; gate: string; reason: string }> = [];
@@ -2885,8 +2936,8 @@ export default function PremiumStockIntelligence({
       <div className="flex">
         <aside className="hidden h-screen w-64 shrink-0 border-r border-white/10 bg-[#06101D]/90 p-5 lg:sticky lg:top-0 lg:block">
           <div className="mb-8 flex items-center gap-3">
-            <div className="flex h-11 w-11 items-center justify-center rounded-2xl border border-[#00B7FF]/30 bg-[#00B7FF]/10 text-[#00B7FF]">
-              <Sparkles size={22} />
+            <div className="flex h-11 w-11 items-center justify-center overflow-hidden rounded-2xl border border-[#00B7FF]/30 bg-[#00B7FF]/10">
+              <img src="/finpulse-mark.png" alt="FinPulse" className="h-full w-full object-cover" />
             </div>
             <div>
               <h1 className="text-lg font-black tracking-tight">FinPulse</h1>
@@ -2925,10 +2976,10 @@ export default function PremiumStockIntelligence({
           <header className="mb-3">
             <div className="flex items-center gap-3">
               <div className="shrink-0 text-left">
-                <div className="flex items-center gap-2 text-sm font-semibold text-emerald-400">
-                  <span className="h-2 w-2 rounded-full bg-emerald-400" /> Market Open
+                <div className={`flex items-center gap-2 text-sm font-semibold ${marketIsOpen ? "text-emerald-400" : "text-amber-300"}`}>
+                  <span className={`h-2 w-2 rounded-full ${marketIsOpen ? "bg-emerald-400" : "bg-amber-300"}`} /> {marketStatusLabel}
                 </div>
-                <p className="whitespace-nowrap text-xs text-slate-500">{new Date(marketSummary?.timestamp || Date.now()).toLocaleString()}</p>
+                <p className="whitespace-nowrap text-xs text-slate-500" title={marketStatusReason}>{new Date(scannerData?.marketSession?.checkedAt || localMarketSession.checkedAt || marketSummary?.timestamp || Date.now()).toLocaleString()}</p>
               </div>
               <div className="ml-auto flex min-w-0 items-center justify-end gap-3">
               <div className="flex shrink-0 items-center gap-2">
@@ -3057,7 +3108,6 @@ export default function PremiumStockIntelligence({
 
           {activeSection === "paperTrading" ? (
             <PaperTradingPage
-              userId={paperTradingUserId}
               sharedCash={paperBalance}
               onSharedCashChange={balance => onPaperBalanceChange?.(balance)}
               refreshKey={paperPortfolioRefresh}
@@ -3253,6 +3303,8 @@ export default function PremiumStockIntelligence({
                   </div>
                 ))}
               </div>
+
+              <PendingOrdersPanel refreshKey={paperPortfolioRefresh} />
 
               <div className="grid grid-cols-1 gap-4 xl:grid-cols-[1fr_360px]">
                 <div className="rounded-[28px] border border-white/10 bg-[#0A1728]/80 p-5">
@@ -3497,13 +3549,16 @@ export default function PremiumStockIntelligence({
                 </div>
                 <div className="flex flex-wrap items-center justify-end gap-3">
                   <div className="text-right">
-                    <p className={`text-xs font-black uppercase tracking-widest ${scannerRefreshing ? "text-amber-300" : scannerData?.cacheState?.servedFromCache ? "text-cyan-300" : scannerData ? "text-emerald-300" : "text-slate-500"}`}>
+                    <p className={`text-xs font-black uppercase tracking-widest ${scannerRefreshing ? "text-amber-300" : !marketIsOpen ? "text-amber-300" : scannerData?.cacheState?.servedFromCache ? "text-cyan-300" : scannerData ? "text-emerald-300" : "text-slate-500"}`}>
                       {scannerStatusLabel}
                     </p>
                     <p className="text-[11px] text-gray-500">
                       {lastScannerSync ? `Last completed: ${lastScannerSync}` : scannerStatusDetail}
                       {lastScannerSync && <span className="ml-2">{scannerStatusDetail}</span>}
                     </p>
+                    {scannerLifecycleMessage && (
+                      <p className="mt-1 max-w-sm text-[11px] text-slate-500">{scannerLifecycleMessage}</p>
+                    )}
                   </div>
                   <button
                     onClick={() => fetchMomentumScanner(false)}
@@ -4750,16 +4805,14 @@ export default function PremiumStockIntelligence({
 
       <PaperOrderModal
         open={Boolean(paperOrder)}
-        userId={paperTradingUserId}
         symbol={paperOrder?.symbol || ""}
         direction={paperOrder?.direction || "BUY"}
+        productType={paperOrder?.productType || "INTRADAY"}
         initialPrice={paperOrder?.price || 0}
-        sharedCash={paperBalance}
         onClose={() => setPaperOrder(null)}
         onPlaced={result => {
-          if (result.localPosition) recordLocalPaperOrder(result.localPosition);
-          onPaperBalanceChange?.(paperBalance - Number(result.marginRequired || 0));
           setPaperPortfolioRefresh(value => value + 1);
+          if (result.status === "AWAITING") setActiveSection("paperTrading");
           navigate("paperTrading");
         }}
       />
@@ -4778,7 +4831,7 @@ export default function PremiumStockIntelligence({
             <div className="mt-4 grid gap-3 sm:grid-cols-2">
               <button
                 onClick={() => {
-                  onOpenPaperBuy(buyChoice.symbol, buyChoice.price);
+                  setPaperOrder({ symbol: buyChoice.symbol, direction: "BUY", productType: "DELIVERY", price: buyChoice.price });
                   setBuyChoice(null);
                 }}
                 className="rounded-2xl border border-emerald-400/30 bg-emerald-400/10 p-4 text-left transition hover:bg-emerald-400/15"
@@ -4789,14 +4842,14 @@ export default function PremiumStockIntelligence({
               </button>
               <button
                 onClick={() => {
-                  setPaperOrder({ symbol: buyChoice.symbol, direction: "BUY", price: buyChoice.price });
+                  setPaperOrder({ symbol: buyChoice.symbol, direction: "BUY", productType: "INTRADAY", price: buyChoice.price });
                   setBuyChoice(null);
                 }}
                 className="rounded-2xl border border-cyan-400/30 bg-cyan-400/10 p-4 text-left transition hover:bg-cyan-400/15"
               >
                 <span className="text-[10px] font-black uppercase tracking-[0.18em] text-cyan-300">Intraday Paper</span>
                 <strong className="mt-2 block text-lg text-white">3x Same-day Trade</strong>
-                <span className="mt-2 block text-xs leading-5 text-slate-400">Uses the paper trading desk with shared cash and local fallback if the database route is unavailable.</span>
+                <span className="mt-2 block text-xs leading-5 text-slate-400">Uses the paper trading desk with shared cash, target-price orders and 3x intraday margin.</span>
               </button>
             </div>
           </div>
