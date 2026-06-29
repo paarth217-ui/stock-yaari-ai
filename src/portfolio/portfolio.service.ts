@@ -1,5 +1,10 @@
-import type { PoolClient } from "pg";
-import { getDbPool, withTransaction } from "../db/pool";
+import {
+  buyHolding,
+  getPortfolioItem,
+  listHoldings,
+  listTransactions,
+  sellHolding
+} from "../db/repositories";
 
 function normalizeSymbol(symbol: string): string {
   const clean = symbol.trim().toUpperCase();
@@ -7,40 +12,62 @@ function normalizeSymbol(symbol: string): string {
   return clean.replace(/\.(NS|BO)$/i, "");
 }
 
-async function refreshPortfolioTotals(client: PoolClient, userId: string) {
-  const totals = await client.query(
-    `SELECT
-       COALESCE(SUM(invested_amount), 0)::numeric AS invested,
-       COALESCE(SUM(current_value), 0)::numeric AS holdings_value,
-       COALESCE(SUM(profit_loss), 0)::numeric AS total_pnl
-     FROM holdings WHERE user_id = $1`,
-    [userId]
-  );
-  const row = totals.rows[0];
-  const updated = await client.query(
-    `UPDATE portfolios
-     SET invested_amount = $1,
-         portfolio_value = cash_balance + $2,
-         total_pnl = $3,
-         updated_at = NOW()
-     WHERE user_id = $4
-     RETURNING *`,
-    [row.invested, row.holdings_value, row.total_pnl, userId]
-  );
-  return updated.rows[0];
+function toPortfolioRow(
+  portfolio: Awaited<ReturnType<typeof getPortfolioItem>>,
+  holdings: Awaited<ReturnType<typeof listHoldings>> = []
+) {
+  if (!portfolio) return null;
+  const investedAmount = holdings.reduce((sum, holding) => sum + Number(holding.investedAmount || 0), 0);
+  const holdingsValue = holdings.reduce((sum, holding) => sum + Number(holding.currentValue || 0), 0);
+  const totalPnl = holdingsValue - investedAmount;
+  return {
+    user_id: portfolio.userId,
+    cash_balance: portfolio.cashBalance,
+    invested_amount: investedAmount,
+    portfolio_value: portfolio.cashBalance + holdingsValue,
+    daily_pnl: portfolio.dailyPnl,
+    total_pnl: totalPnl,
+    created_at: portfolio.createdAt,
+    updated_at: portfolio.updatedAt
+  };
+}
+
+function toHoldingRow(holding: Awaited<ReturnType<typeof listHoldings>>[number]) {
+  return {
+    user_id: holding.userId,
+    stock_symbol: holding.symbol,
+    quantity: holding.quantity,
+    avg_buy_price: holding.avgBuyPrice,
+    current_price: holding.currentPrice,
+    invested_amount: holding.investedAmount,
+    current_value: holding.currentValue,
+    profit_loss: holding.profitLoss,
+    updated_at: holding.updatedAt
+  };
+}
+
+function toTransactionRow(transaction: Awaited<ReturnType<typeof listTransactions>>[number]) {
+  return {
+    id: transaction.transactionId,
+    stock_symbol: transaction.symbol,
+    transaction_type: transaction.transactionType,
+    quantity: transaction.quantity,
+    price: transaction.price,
+    amount: transaction.amount,
+    created_at: transaction.createdAt
+  };
 }
 
 export async function getPortfolio(userId: string) {
-  const pool = getDbPool();
   const [portfolio, holdings, transactions] = await Promise.all([
-    pool.query("SELECT * FROM portfolios WHERE user_id = $1", [userId]),
-    pool.query("SELECT * FROM holdings WHERE user_id = $1 ORDER BY updated_at DESC", [userId]),
-    pool.query("SELECT * FROM transactions WHERE user_id = $1 ORDER BY created_at DESC LIMIT 100", [userId])
+    getPortfolioItem(userId),
+    listHoldings(userId),
+    listTransactions(userId, 100)
   ]);
   return {
-    portfolio: portfolio.rows[0],
-    holdings: holdings.rows,
-    transactions: transactions.rows
+    portfolio: toPortfolioRow(portfolio, holdings),
+    holdings: holdings.map(toHoldingRow).sort((a, b) => String(b.updated_at).localeCompare(String(a.updated_at))),
+    transactions: transactions.map(toTransactionRow)
   };
 }
 
@@ -50,45 +77,12 @@ export async function buyStock(userId: string, input: { symbol: string; quantity
   const price = Number(input.price);
   if (!Number.isInteger(quantity) || quantity <= 0) throw new Error("Quantity must be a positive integer");
   if (!Number.isFinite(price) || price <= 0) throw new Error("Price must be positive");
-  const amount = quantity * price;
-
-  return withTransaction(async client => {
-    const portfolio = await client.query("SELECT * FROM portfolios WHERE user_id = $1 FOR UPDATE", [userId]);
-    const currentPortfolio = portfolio.rows[0];
-    if (!currentPortfolio) throw new Error("Portfolio not found");
-    if (Number(currentPortfolio.cash_balance) < amount) throw new Error("Insufficient cash balance");
-
-    const existing = await client.query("SELECT * FROM holdings WHERE user_id = $1 AND stock_symbol = $2 FOR UPDATE", [userId, symbol]);
-    const holding = existing.rows[0];
-    if (holding) {
-      const nextQty = Number(holding.quantity) + quantity;
-      const nextInvested = Number(holding.invested_amount) + amount;
-      const nextAvg = nextInvested / nextQty;
-      await client.query(
-        `UPDATE holdings
-         SET quantity = $1, avg_buy_price = $2, current_price = $3,
-             invested_amount = $4, current_value = $5, profit_loss = $6, updated_at = NOW()
-         WHERE id = $7`,
-        [nextQty, nextAvg, price, nextInvested, nextQty * price, nextQty * price - nextInvested, holding.id]
-      );
-    } else {
-      await client.query(
-        `INSERT INTO holdings
-          (user_id, stock_symbol, quantity, avg_buy_price, current_price, invested_amount, current_value, profit_loss)
-         VALUES ($1, $2, $3, $4, $4, $5, $5, 0)`,
-        [userId, symbol, quantity, price, amount]
-      );
-    }
-
-    await client.query("UPDATE portfolios SET cash_balance = cash_balance - $1 WHERE user_id = $2", [amount, userId]);
-    const transaction = await client.query(
-      `INSERT INTO transactions (user_id, stock_symbol, transaction_type, quantity, price, amount)
-       VALUES ($1, $2, 'BUY', $3, $4, $5) RETURNING *`,
-      [userId, symbol, quantity, price, amount]
-    );
-    const nextPortfolio = await refreshPortfolioTotals(client, userId);
-    return { portfolio: nextPortfolio, transaction: transaction.rows[0] };
-  });
+  const result = await buyHolding(userId, symbol, quantity, price);
+  const [portfolio, holdings] = await Promise.all([getPortfolioItem(userId), listHoldings(userId)]);
+  return {
+    portfolio: toPortfolioRow(portfolio, holdings),
+    transaction: toTransactionRow(result.transaction)
+  };
 }
 
 export async function sellStock(userId: string, input: { symbol: string; quantity: number; price: number }) {
@@ -97,38 +91,17 @@ export async function sellStock(userId: string, input: { symbol: string; quantit
   const price = Number(input.price);
   if (!Number.isInteger(quantity) || quantity <= 0) throw new Error("Quantity must be a positive integer");
   if (!Number.isFinite(price) || price <= 0) throw new Error("Price must be positive");
-  const amount = quantity * price;
-
-  return withTransaction(async client => {
-    await client.query("SELECT * FROM portfolios WHERE user_id = $1 FOR UPDATE", [userId]);
-    const existing = await client.query("SELECT * FROM holdings WHERE user_id = $1 AND stock_symbol = $2 FOR UPDATE", [userId, symbol]);
-    const holding = existing.rows[0];
-    if (!holding) throw new Error("Holding not found");
-    const ownedQty = Number(holding.quantity);
-    if (quantity > ownedQty) throw new Error("Cannot sell more shares than owned");
-
-    const remainingQty = ownedQty - quantity;
-    if (remainingQty === 0) {
-      await client.query("DELETE FROM holdings WHERE id = $1", [holding.id]);
-    } else {
-      const invested = Number(holding.avg_buy_price) * remainingQty;
-      const currentValue = price * remainingQty;
-      await client.query(
-        `UPDATE holdings
-         SET quantity = $1, current_price = $2, invested_amount = $3,
-             current_value = $4, profit_loss = $5, updated_at = NOW()
-         WHERE id = $6`,
-        [remainingQty, price, invested, currentValue, currentValue - invested, holding.id]
-      );
-    }
-
-    await client.query("UPDATE portfolios SET cash_balance = cash_balance + $1 WHERE user_id = $2", [amount, userId]);
-    const transaction = await client.query(
-      `INSERT INTO transactions (user_id, stock_symbol, transaction_type, quantity, price, amount)
-       VALUES ($1, $2, 'SELL', $3, $4, $5) RETURNING *`,
-      [userId, symbol, quantity, price, amount]
-    );
-    const nextPortfolio = await refreshPortfolioTotals(client, userId);
-    return { portfolio: nextPortfolio, transaction: transaction.rows[0], remainingQuantity: remainingQty };
+  const result = await sellHolding(userId, symbol, quantity, price);
+  const [portfolio, holdings] = await Promise.all([getPortfolioItem(userId), listHoldings(userId)]);
+  console.log({
+    ownedQuantity: result.remainingQuantity + quantity,
+    requestedSellQuantity: quantity,
+    executedSellQuantity: quantity,
+    remainingQuantity: result.remainingQuantity
   });
+  return {
+    portfolio: toPortfolioRow(portfolio, holdings),
+    transaction: toTransactionRow(result.transaction),
+    remainingQuantity: result.remainingQuantity
+  };
 }

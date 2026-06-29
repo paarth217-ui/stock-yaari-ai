@@ -1,5 +1,6 @@
 import type { NextFunction, Request, Response } from "express";
 import type { AuthRole } from "../types/auth";
+import { isDynamoUnavailable } from "../db/dynamo";
 import { getUserById } from "./auth.service";
 import { verifyAccessToken } from "./jwt";
 
@@ -21,7 +22,10 @@ export async function requireAuth(req: Request, res: Response, next: NextFunctio
     if (!user || !user.isVerified) return res.status(401).json({ error: "Authentication required" });
     req.user = user;
     return next();
-  } catch {
+  } catch (error) {
+    if (isDynamoUnavailable(error)) {
+      return res.status(503).json({ error: "Authentication service is temporarily unavailable" });
+    }
     return res.status(401).json({ error: "Authentication required" });
   }
 }

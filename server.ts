@@ -13,20 +13,20 @@ import portfolioRouter from "./src/portfolio/portfolio.routes";
 import transactionsRouter from "./src/transactions/transactions.routes";
 import watchlistRouter from "./src/watchlist/watchlist.routes";
 import paperTradingRouter from "./src/routes/paperTrading";
-import { startSquareOffCron } from "./src/cron/squareOffCron";
 import orderRouter from "./src/orders/order.routes";
 import { startLimitOrderMonitor } from "./src/orders/order.service";
 import { getDatabaseHealth, hasDatabaseConfig } from "./src/db/pool";
+import { putScanJob } from "./src/db/repositories";
 
 // Load environment variables
 dotenv.config();
 
 if (!hasDatabaseConfig()) {
-  console.warn("[WARN] DATABASE_URL not configured - authenticated trading is unavailable until the AWS database secret is supplied.");
+  console.warn("[WARN] DynamoDB client is not configured - authenticated trading may be unavailable until AWS_REGION and IAM credentials are available.");
 }
 
 const app = express();
-const PORT = 3000;
+const PORT = Number(process.env.PORT) || 3000;
 const MIN_LIVE_HISTORY_POINTS = 50;
 const MAX_MOMENTUM_UNIVERSE = 300;
 const MIN_DATA_COMPLETENESS = 95;
@@ -1214,7 +1214,6 @@ app.use("/api/watchlist", watchlistRouter);
 app.use("/api/transactions", transactionsRouter);
 app.use("/api/paper", paperTradingRouter);
 app.use("/api/orders", orderRouter);
-startSquareOffCron();
 startLimitOrderMonitor();
 
 // Initialize Gemini Client
@@ -4740,6 +4739,21 @@ app.get("/api/momentum-stocks", async (req, res) => {
     const scannerQuoteSuccessRate = discoveryUniverse.length > 0 && quoteDiagnostics
       ? quoteDiagnostics.successCount / discoveryUniverse.length
       : 1;
+    putScanJob({
+      scanId,
+      status: "COMPLETED",
+      tradingDate: new Date(responseTimestamp).toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" }),
+      mode: responseEarlyMarket ? "Early market mode" : "Full filter mode",
+      marketSession: responseMarketSession.isOpen ? "ACTIVE" : "FROZEN",
+      stage1Count: discoveryUniverse.length,
+      stage2Count: candidates.length,
+      passedCount: finalRanked.length,
+      startedAt: new Date(scanStartedAt).toISOString(),
+      completedAt: new Date().toISOString(),
+      durationMs: Date.now() - scanStartedAt
+    }).catch(error => {
+      console.warn("[SCANNER] Failed to persist scan job to DynamoDB:", error instanceof Error ? error.message : error);
+    });
     if (scannerQuoteSuccessRate >= 0.1) {
       writeCache(scannerResultCache, scannerCacheKey, scannerResponse);
       currentActiveScannerSnapshots.set(scannerCacheKey, scannerResponse);

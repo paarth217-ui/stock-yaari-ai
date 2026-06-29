@@ -20,7 +20,13 @@ const placeOrderSchema = z.object({
 
 function sendOrderError(res: any, error: unknown) {
   const raw = error instanceof Error ? error.message : "Order request failed";
-  const databaseUnavailable = raw.includes("DATABASE_URL") || raw.includes("ECONNREFUSED") || raw.includes("connection");
+  const databaseUnavailable = raw.includes("DynamoDB")
+    || raw.includes("ENOTFOUND")
+    || raw.includes("ECONNREFUSED")
+    || raw.includes("ETIMEDOUT")
+    || raw.includes("EAI_AGAIN")
+    || raw.includes("connection")
+    || raw.includes("credential");
   const message = databaseUnavailable ? "Trading database is temporarily unavailable" : raw;
   const status = databaseUnavailable ? 503 : message === "Order not found" ? 404 : 400;
   return res.status(status).json({ error: message });

@@ -101,10 +101,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     refreshMe()
       .then(ok => {
-        if (!ok && !readStoredAuthUser()) setUser(null);
+        if (!ok) {
+          clearAuthSession();
+          setUser(null);
+          setCsrfToken("");
+        }
       })
       .catch(() => {
-        if (!readStoredAuthUser()) setUser(null);
+        clearAuthSession();
+        setUser(null);
+        setCsrfToken("");
       })
       .finally(() => setLoading(false));
   }, []);

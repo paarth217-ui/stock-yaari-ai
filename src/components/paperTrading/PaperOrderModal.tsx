@@ -26,6 +26,13 @@ interface PaperOrderModalProps {
 
 const money = (value: number) => `Rs ${value.toLocaleString("en-IN", { maximumFractionDigits: 2 })}`;
 
+function readCookie(name: string): string {
+  return document.cookie
+    .split("; ")
+    .find(row => row.startsWith(`${name}=`))
+    ?.split("=")[1] || "";
+}
+
 async function parseJsonResponse<T>(response: Response): Promise<T> {
   const body = await response.json().catch(() => ({}));
   if (!response.ok) throw new Error(body?.error || body?.message || `Request failed (${response.status})`);
@@ -132,7 +139,7 @@ export default function PaperOrderModal({
         credentials: "same-origin",
         headers: {
           "Content-Type": "application/json",
-          "x-csrf-token": auth.csrfToken
+          "x-csrf-token": auth.csrfToken || readCookie("stockyaari_csrf")
         },
         body: JSON.stringify({
           symbol,
