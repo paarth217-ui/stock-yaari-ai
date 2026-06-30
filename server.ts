@@ -27,6 +27,7 @@ if (!hasDatabaseConfig()) {
 
 const app = express();
 const PORT = Number(process.env.PORT) || 3000;
+const SCANNER_MODEL_VERSION = "finpulse_stage2_v1.3.0";
 const MIN_LIVE_HISTORY_POINTS = 50;
 const MAX_MOMENTUM_UNIVERSE = 300;
 const MIN_DATA_COMPLETENESS = 95;
@@ -318,7 +319,7 @@ function updateScannerPerformanceLedger(stocks: any[]) {
         date: today,
         symbol: stock.ticker,
         scannerRank: stock.rank,
-        score: stock.finalScore || stock.momentumScore,
+        score: stock.finalScore ?? stock.momentumScore,
         priceAtScan: stock.currentPrice
       });
     }
@@ -1482,7 +1483,7 @@ function calculateBollingerBands(prices: number[]) {
 // Calculate Average True Range (ATR) with Wilder's or Exponential Smoothing
 function calculateATR(history: any[], period: number = 14): number[] {
   const atr: number[] = [];
-  if (history.length === 0) return atr;
+  if (history.length < period) return atr;
   
   const tr: number[] = [];
   tr[0] = history[0].high - history[0].low;
@@ -1512,8 +1513,8 @@ function calculateATR(history: any[], period: number = 14): number[] {
 
 // Calculate ADX (Average Directional Index) with Pluses and Minuses DI of Wilder's periods
 function calculateADX(history: any[], period: number = 14) {
-  if (history.length < period + 2) {
-    return { adx: 20, plusDI: 20, minusDI: 20, status: "Insufficient Data" };
+  if (history.length < period * 2 + 1) {
+    return { adx: null, plusDI: null, minusDI: null, status: "Insufficient Data", insufficientData: true };
   }
   
   const tr: number[] = [];
@@ -1591,9 +1592,13 @@ function calculateADX(history: any[], period: number = 14) {
   const validDxs = dx_arr.slice(period - 1);
   const smoothedADX = calculateEMA(validDxs, period);
   
-  const lastPlusDI = plusDI_arr[plusDI_arr.length - 1] ?? 20;
-  const lastMinusDI = minusDI_arr[minusDI_arr.length - 1] ?? 20;
-  const lastADX = smoothedADX[smoothedADX.length - 1] ?? 20;
+  const lastPlusDI = plusDI_arr[plusDI_arr.length - 1];
+  const lastMinusDI = minusDI_arr[minusDI_arr.length - 1];
+  const lastADX = smoothedADX[smoothedADX.length - 1];
+
+  if (![lastPlusDI, lastMinusDI, lastADX].every(Number.isFinite)) {
+    return { adx: null, plusDI: null, minusDI: null, status: "Insufficient Data", insufficientData: true };
+  }
   
   let status = "Neutral";
   if (lastADX > 25) {
@@ -1606,7 +1611,8 @@ function calculateADX(history: any[], period: number = 14) {
     adx: parseFloat(lastADX.toFixed(2)),
     plusDI: parseFloat(lastPlusDI.toFixed(2)),
     minusDI: parseFloat(lastMinusDI.toFixed(2)),
-    status
+    status,
+    insufficientData: false
   };
 }
 
@@ -1992,7 +1998,9 @@ function calculateIndicators(history: any[], ticker: string) {
   // Advanced Indicators: ADX (Trend Strength), ATR (Volatility Metrics), and Accumulation Score
   const adxVal = calculateADX(history, 14);
   const atrValArray = calculateATR(history, 14);
-  const lastATR = atrValArray[atrValArray.length - 1] || (currentPrice * 0.035);
+  const calculatedATR = atrValArray[atrValArray.length - 1];
+  const atrEstimated = !Number.isFinite(calculatedATR) || calculatedATR <= 0;
+  const lastATR = atrEstimated ? currentPrice * 0.035 : calculatedATR;
   const atrPercent = (lastATR / currentPrice) * 100;
 
   // Volatility Contraction Pattern (VCP) detection helper
@@ -2059,6 +2067,8 @@ function calculateIndicators(history: any[], ticker: string) {
     adx: adxVal,
     atr: parseFloat(lastATR.toFixed(2)),
     atrPercent: parseFloat(atrPercent.toFixed(2)),
+    atrEstimated,
+    atrSource: atrEstimated ? "synthetic-3.5pct-fallback" : "wilder-14",
     atrContraction,
     isBBSqueeze,
     vcpStage,
@@ -2943,7 +2953,7 @@ function buildLiveScannerTables(stocks: any[]) {
     const breakoutReason = "PASS: Short-term breakout: 5D high broke 120D resistance";
     return {
       ...stock,
-      finalScore: Math.min(100, (stock.finalScore || 0) + 10),
+      finalScore: Math.min(100, (stock.finalScore ?? 0) + 10),
       greenSignalReasons: reasons.includes(breakoutReason) ? reasons : [...reasons, breakoutReason],
       signalBarLabel: "BREAKOUT CONFIRMED"
     };
@@ -2981,7 +2991,7 @@ function buildLiveScannerTables(stocks: any[]) {
   };
   const intraday = allScored
     .filter(intradayFilter)
-    .sort((a, b) => ((b.finalScore || 0) - (a.finalScore || 0)) || ((b.volumeRatio || 0) - (a.volumeRatio || 0)))
+    .sort((a, b) => ((b.finalScore ?? 0) - (a.finalScore ?? 0)) || ((b.volumeRatio ?? 0) - (a.volumeRatio ?? 0)))
     .slice(0, 10);
   const intradaySymbols = new Set(intraday.map(getSymbol));
   const weeklyAll = allScored
@@ -3059,7 +3069,7 @@ function buildLiveScannerTables(stocks: any[]) {
       .map(stock => ({ ...stock, scannerLabel: "INSTITUTIONAL" })),
     nearQualification: stocks
       .filter(stock => stock.qualificationTier === "Tier C")
-      .sort((a, b) => (b.finalScore || 0) - (a.finalScore || 0))
+      .sort((a, b) => (b.finalScore ?? 0) - (a.finalScore ?? 0))
       .slice(0, 10)
       .map(stock => ({ ...stock, scannerLabel: "NEAR" }))
   };
@@ -3417,6 +3427,8 @@ app.get("/api/momentum-stocks", async (req, res) => {
       const relativeStrengthNorm = createPercentileNormalizer(validDiscovery.map(item => item.rs1MRaw || 0));
       const rankedDiscovery = validDiscovery
         .map((item: any) => {
+          // Stage 1 candidate score: liquidity 30%, volume expansion 25%,
+          // 52-week-high proximity 25%, and one-month relative strength 20%.
           const liquidityScore = liquidityNorm(item.valueTradedCr || 0) * 30;
           const volumeExpansionScore = volumeExpansionNorm(item.volumeRatio || 0) * 25;
           const highProximityScore = highProximityNorm(item.highProximityRaw || 0) * 25;
@@ -3653,7 +3665,7 @@ app.get("/api/momentum-stocks", async (req, res) => {
           if (volRatio < 0.1) volRatio = 0.5;
 
           // Estimate 20D average volume & ADTV
-          const avgVolume20 = indicators.avgVolume20 || 300000;
+          const avgVolume20 = indicators.avgVolume20 ?? 300000;
           const adtvInCr = (avgVolume20 * currentPrice) / 10000000; 
           
           const marketCapInCr = matchedProfile?.marketCap ?? stageOneCandidate?.marketCap;
@@ -3726,8 +3738,8 @@ app.get("/api/momentum-stocks", async (req, res) => {
             ema50,
             ema200,
             indicators.rsi,
-            indicators.adx?.adx,
-            indicators.atr,
+            indicators.adx?.insufficientData ? null : indicators.adx?.adx,
+            indicators.atrEstimated ? null : indicators.atr,
             indicators.atrPercent
           ];
           const missingRequired = requiredFields.filter(value => value === undefined || value === null || Number.isNaN(Number(value))).length;
@@ -3752,7 +3764,9 @@ app.get("/api/momentum-stocks", async (req, res) => {
           const atrSeries = calculateATR(history, 14);
           const atr20DValues = atrSeries.slice(-20).filter(value => value > 0);
           const atr20DAvg = atr20DValues.reduce((sum, value) => sum + value, 0) / Math.max(atr20DValues.length, 1);
-          const isATRContraction = atr20DAvg > 0 ? (indicators.atr || 0) < atr20DAvg * 0.75 : false;
+          const isATRContraction = !indicators.atrEstimated && atr20DAvg > 0
+            ? (indicators.atr ?? 0) < atr20DAvg * 0.75
+            : false;
           const vcpDetection = detectVcp(history);
           const weeklyStartedAt = nowMs();
           const weeklyHistory = buildWeeklyCandles(history);
@@ -3830,8 +3844,10 @@ app.get("/api/momentum-stocks", async (req, res) => {
           const isConfirmedBreakout = breakoutType !== "None" && volRatio >= 1.5;
 
           const dailyUptrend = currentPrice > ema20;
-          const oneWeekUptrend = lenStock >= 6 ? currentPrice > history[lenStock - 6].close : true;
-          const weeklyUptrend = lenStock >= 6 ? currentPrice > history[lenStock - 6].close : true;
+          // One-week momentum compares the current close with five sessions ago;
+          // weekly trend compares the latest weekly close with its 20-week EMA.
+          const oneWeekUptrend = lenStock >= 6 ? currentPrice > history[lenStock - 6].close : false;
+          const weeklyUptrend = weeklyCloses.length >= 20 ? latestWeekly.close > weeklyEma20 : false;
           const monthlyUptrend = lenStock >= 21 ? currentPrice > history[lenStock - 21].close : true;
           const threeMonthUptrend = lenStock >= 61 ? currentPrice > history[lenStock - 61].close : monthlyUptrend;
 
@@ -3916,7 +3932,9 @@ app.get("/api/momentum-stocks", async (req, res) => {
               : breakoutType === "20D High Breakout"
                 ? max20D
                 : ema20;
-          const liveAtr = Math.max(indicators.atr || 0, currentPrice * 0.008);
+          const liveAtr = indicators.atrEstimated
+            ? currentPrice * 0.008
+            : Math.max(indicators.atr ?? 0, currentPrice * 0.008);
           const latestCandle = history[history.length - 1] || {};
           const previousCandle = history[history.length - 2] || latestCandle;
           const openAnchoredBuy = Number.isFinite(latestCandle.open)
@@ -3950,8 +3968,8 @@ app.get("/api/momentum-stocks", async (req, res) => {
           else if (marketCapKnown && Number(marketCapInCr) > 50000) riskLevel = "Low";
 
           let riskLabel: "LOW RISK" | "MEDIUM RISK" | "HIGH RISK" = "MEDIUM RISK";
-          if (indicators.atrPercent <= 2.6 && recentGapFrequency <= 3 && volumeStability >= 70) riskLabel = "LOW RISK";
-          else if (indicators.atrPercent > 4 || recentGapFrequency > 8 || volumeStability < 45) riskLabel = "HIGH RISK";
+          if (!indicators.atrEstimated && indicators.atrPercent <= 2.6 && recentGapFrequency <= 3 && volumeStability >= 70) riskLabel = "LOW RISK";
+          else if (!indicators.atrEstimated && (indicators.atrPercent > 4 || recentGapFrequency > 8 || volumeStability < 45)) riskLabel = "HIGH RISK";
 
           let trendStatus = "Neutral";
           if (aboveEMA20 && rsi > 64) trendStatus = "Strong Bullish";
@@ -4036,12 +4054,12 @@ app.get("/api/momentum-stocks", async (req, res) => {
             (greenRangeBounce ? 3 : 0);
           const greenSignalScore = Math.max(0, Math.min(100, Math.round(greenOriginalScore + greenEntrySignalScore)));
           const greenSignalLevel = greenSignalScore >= 80
-            ? "Strong Green Signal"
+            ? "Grade A"
             : greenSignalScore >= 65
-              ? "Green Signal"
+              ? "Grade B"
               : greenSignalScore >= 50
-                ? "Weak Signal"
-                : "No Signal";
+                ? "Grade C"
+                : "Not Qualified";
           const greenSignalReasons = [
             greenVolumeScore > 0 ? `PASS: RVOL ${volRatio.toFixed(2)}x confirms volume expansion` : "FAIL: RVOL below participation threshold",
             greenRelativeStrengthScore > 0 ? "PASS: Relative strength is outperforming Nifty" : "FAIL: Relative strength is not outperforming Nifty",
@@ -4055,7 +4073,7 @@ app.get("/api/momentum-stocks", async (req, res) => {
             greenRangeBounce ? "PASS: Range bounce near support" : "FAIL: Range bounce not triggered"
           ];
 
-          // Early stage breakout probability
+          // Heuristic setup score only; this is not a calibrated probability.
           let breakoutProbScore = 35;
           if (squeezeActive) breakoutProbScore += 25;
           if (volRatio > 2.0) breakoutProbScore += 15;
@@ -4114,6 +4132,8 @@ app.get("/api/momentum-stocks", async (req, res) => {
             institutionalActivity,
             greenSignalScore,
             greenSignalLevel,
+            technicalSetupGradeScore: greenSignalScore,
+            technicalSetupGrade: greenSignalLevel,
             greenSignalReasons,
             currentCandlestickPattern: candlestickSignal.currentCandlestickPattern,
             previousCandlestickPattern: candlestickSignal.previousCandlestickPattern,
@@ -4152,6 +4172,7 @@ app.get("/api/momentum-stocks", async (req, res) => {
             monthlyUptrend,
             threeMonthUptrend,
             breakoutProbability: Math.round(breakoutProbability),
+            setupProbabilityScore: Math.round(breakoutProbability),
             squeezeActive,
             bbWidth: parseFloat(bbWidth.toFixed(4)),
             bbWidth20DAvg: parseFloat(bbWidth20DAvg.toFixed(4)),
@@ -4198,6 +4219,8 @@ app.get("/api/momentum-stocks", async (req, res) => {
             adx: indicators.adx,
             atr: indicators.atr,
             atrPercent: indicators.atrPercent,
+            atrEstimated: indicators.atrEstimated,
+            atrSource: indicators.atrSource,
             atrContraction: indicators.atrContraction,
             isVCP: vcpDetection.isVCP,
             vcpStage: indicators.vcpStage,
@@ -4326,7 +4349,7 @@ app.get("/api/momentum-stocks", async (req, res) => {
 
       // Readjust Combined Rank Score using Sector Relative Strength (Priority 3)
       const sectorStrength = mappedSector.sectorStrengthScore;
-      const sectorRotationBonus = sectorRSVsNifty > 5 ? 10 : sectorRSVsNifty > 3 ? 5 : 0;
+      const sectorRotationBonus = Math.min(10, sectorRSVsNifty > 5 ? 10 : sectorRSVsNifty > 3 ? 5 : 0);
       const adxComponent = scoreAdx(item.adx?.adx);
       const volumeSurgeComponent = scoreVolumeSurge(item.volumeRatio);
       const nearHighComponent = scoreNearHigh(item.distanceFrom52WeekHighPct ?? 100);
@@ -4343,23 +4366,30 @@ app.get("/api/momentum-stocks", async (req, res) => {
         (item.isBreakout ? 25 : 0) +
         (item.vcpScore || 0) * 0.2
       ));
-      const volatilityStability = Math.max(0, Math.min(100, Math.round(100 - Math.abs((item.atrPercent || 4) - 2.5) * 22 - Math.max(0, Math.abs(item.changePercent) - 4) * 8)));
-      const institutionalParticipation = Math.min(100, Math.round((item.institutionalAccumulationScore || 35) + (item.institutionalAccumulationActive ? 10 : 0)));
+      const volatilityStability = item.atrEstimated
+        ? 50
+        : Math.max(0, Math.min(100, Math.round(100 - Math.abs((item.atrPercent ?? 4) - 2.5) * 22 - Math.max(0, Math.abs(item.changePercent) - 4) * 8)));
+      const institutionalParticipation = Math.min(100, Math.round((item.institutionalAccumulationScore ?? 35) + (item.institutionalAccumulationActive ? 10 : 0)));
+      // Legacy field name retained for API compatibility. This is a heuristic
+      // setup-quality score, not a statistically calibrated confidence value.
       const confidenceScore = Math.min(100, Math.round(
-        (item.dataCompletenessScore || 100) * 0.30 +
+        (item.dataCompletenessScore ?? 100) * 0.30 +
         trendQuality * 0.30 +
         volumeConfirmation * 0.20 +
         sectorStrength * 0.20
       ));
-      const finalScore = Math.min(100, Math.round(
-        item.momentumScore * 0.4 +
-        trendQuality * 0.3 +
-        volumeConfirmation * 0.15 +
-        volatilityStability * 0.1 +
+      // Base final score totals 100%: momentum 38%, trend 28%, volume 14%,
+      // volatility 10%, institutional participation 5%, breakout quality 5%.
+      const baseFinalScore = Math.round(
+        item.momentumScore * 0.38 +
+        trendQuality * 0.28 +
+        volumeConfirmation * 0.14 +
+        volatilityStability * 0.10 +
         institutionalParticipation * 0.05 +
-        breakoutQuality * 0.05 +
-        sectorRotationBonus
-      ));
+        breakoutQuality * 0.05
+      );
+      // Sector rotation is a separate, explicitly capped bonus.
+      const finalScore = Math.min(100, baseFinalScore + sectorRotationBonus);
       const qualificationTier = finalScore >= 85 ? "Tier A" : finalScore >= 75 ? "Tier B" : finalScore >= 65 ? "Tier C" : "Rejected";
       const combinedRankScore = Math.min(100, Math.round((sectorStrength * 0.25) + (finalScore * 0.75) + (stockOverSectorOverNifty ? 4 : 0)));
 
@@ -4371,7 +4401,8 @@ app.get("/api/momentum-stocks", async (req, res) => {
         tripleBadge,
         sectorRelativeStrengthVsNifty: (sectorRSVsNifty >= 0 ? "+" : "") + sectorRSVsNifty.toFixed(2) + "%",
         sectorStrengthToday: sectorStrength,
-        sectorStrengthWeekly: Math.round(sectorStrength * 0.94),
+        sectorStrengthWeekly: null,
+        sectorStrengthWeeklyLabel: "Weekly strength unavailable",
         relativeStrengthComparison,
         stockOverSectorOverNifty,
         sectorRotationBonus,
@@ -4384,6 +4415,8 @@ app.get("/api/momentum-stocks", async (req, res) => {
         volatilityStability,
         institutionalParticipation,
         confidenceScore,
+        setupQualityScore: confidenceScore,
+        baseFinalScore,
         finalScore,
         qualificationTier,
         tier: qualificationTier.replace("Tier ", ""),
@@ -4434,16 +4467,16 @@ app.get("/api/momentum-stocks", async (req, res) => {
       rank: index + 1
     }));
     finalRanked.forEach(item => {
-      item.momentumTrend = getMomentumTrend(item.ticker, item.finalScore || item.momentumScore, item.currentPrice, item.rank);
+      item.momentumTrend = getMomentumTrend(item.ticker, item.finalScore ?? item.momentumScore, item.currentPrice, item.rank);
     });
     const nearQualification = rankedResults
-      .filter(item => item.qualificationTier === "Tier C" && (item.dataCompletenessScore || 0) >= MIN_DATA_COMPLETENESS)
+      .filter(item => item.qualificationTier === "Tier C" && (item.dataCompletenessScore ?? 0) >= MIN_DATA_COMPLETENESS)
       .sort((a, b) => b.finalScore - a.finalScore)
       .slice(0, 10)
       .map((item, index) => ({
         ...item,
         rank: index + 1,
-        momentumTrend: getMomentumTrend(item.ticker, item.finalScore || item.momentumScore, item.currentPrice, index + 1)
+        momentumTrend: getMomentumTrend(item.ticker, item.finalScore ?? item.momentumScore, item.currentPrice, index + 1)
       }));
 
     // Top 5 Highlight: reuse scanner-calculated live-history values only.
@@ -4453,9 +4486,11 @@ app.get("/api/momentum-stocks", async (req, res) => {
         name: item.name,
         rank: item.rank,
         probabilityUpside: item.breakoutProbability,
+        setupProbabilityScore: item.breakoutProbability,
         expectedGainToday: item.expectedIntradayGain,
         expectedGainThisWeek: item.expectedSwingGain,
-        confidenceScore: item.confidenceScore
+        confidenceScore: item.confidenceScore,
+        setupQualityScore: item.confidenceScore
       };
     });
 
@@ -4474,7 +4509,7 @@ app.get("/api/momentum-stocks", async (req, res) => {
         (stock.volumeRatio || 0) >= 3.0 &&
         (stock.changePercent || 0) >= 2.0 &&
         (stock.deliveryPercentage || 0) >= 65 &&
-        (stock.finalScore || 0) >= 80 &&
+        (stock.finalScore ?? 0) >= 80 &&
         stock.ema20 > stock.ema50 &&
         stock.ema50 > stock.ema200 &&
         (stock.greenSignalScore || 0) >= 65
@@ -4610,6 +4645,7 @@ app.get("/api/momentum-stocks", async (req, res) => {
 
     const scannerResponse = {
       scanId,
+      scannerModelVersion: SCANNER_MODEL_VERSION,
       timestamp: responseTimestamp,
       earlyMarket: responseEarlyMarket,
       scanMode: responseEarlyMarket ? "Early market mode" : "Full filter mode",
@@ -4646,7 +4682,13 @@ app.get("/api/momentum-stocks", async (req, res) => {
         }
       },
       universeHealth: {
-        stage: "Stage 1: NSE universe -> NSE pre-open snapshot -> lightweight candidate scoring -> top 300 (market cap deferred)",
+        stage: "Stage 1: NSE universe -> NSE pre-open snapshot -> candidate score (liquidity 30%, volume 25%, high proximity 25%, RS 20%) -> top 300",
+        stage1ScoringWeights: {
+          liquidity: 30,
+          volumeExpansion: 25,
+          highProximity: 25,
+          relativeStrength: 20
+        },
         stage2: "Stage 2: 300 stocks -> OHLCV/RS/RSI/MACD/breakout detection -> ranked live scanner results",
         provider: "NSE Direct",
         universeSource,
@@ -4741,6 +4783,7 @@ app.get("/api/momentum-stocks", async (req, res) => {
       : 1;
     putScanJob({
       scanId,
+      modelVersion: SCANNER_MODEL_VERSION,
       status: "COMPLETED",
       tradingDate: new Date(responseTimestamp).toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" }),
       mode: responseEarlyMarket ? "Early market mode" : "Full filter mode",
@@ -4890,8 +4933,8 @@ CRITICAL TRADING CONSTRAINTS & INSTRUCTIONS:
    - Oversold bounce BUY triggers when: Price rebounds near Bollinger Lower Band (%B < 0.35) AND Stochastic shows an oversold bullish crossover below 25 AND news sentiment is positive.
    - recommend HOLD if price is overextended (RSI > 60 or Stochastic %K > 80) or consolidating.
    - recommend AVOID if the stock is in a bearish down-channel, below key ema/sma structures, or news is negative.
-3. Perform news Sentiment Analysis. Prioritize and analyze headlines from reputable Indian sources. Assign a sentiment score and incorporate this findings in the reason. Adjusted the confidence score accordingly.
-4. Calculate 'Profit Confidence Score' on a scale of 1 to 10 (confidence score).
+3. Perform news Sentiment Analysis. Prioritize and analyze headlines from reputable Indian sources. Assign a sentiment score and incorporate these findings in the reason. Adjust the setup quality score accordingly.
+4. Calculate a heuristic 'Setup Quality Score' on a scale of 1 to 10. Do not describe it as a calibrated probability.
 5. Output ONLY a valid JSON response with keys: ticker, action, confidence, and reason. Ensure NO trailing commas and conform strictly to JSON.
 
 Format the output as a valid JSON response:

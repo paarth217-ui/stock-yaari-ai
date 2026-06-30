@@ -35,7 +35,9 @@ export interface StockData {
   stochastic?: { percentK: number; percentD: number; status: string };
   sentiment?: { headlines: string[]; sentiment: 'POSITIVE' | 'NEUTRAL' | 'NEGATIVE'; score: number };
   atr?: number;
-  adx?: { adx: number; plusDI: number; minusDI: number; status: string };
+  atrEstimated?: boolean;
+  atrSource?: string;
+  adx?: { adx: number | null; plusDI: number | null; minusDI: number | null; status: string; insufficientData?: boolean };
   atrPercent?: number;
   atrContraction?: boolean;
 }

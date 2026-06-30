@@ -354,6 +354,7 @@ type CompactPickRow = {
   weeklyAdx?: number;
   atr?: number;
   atrPct?: number;
+  atrEstimated?: boolean;
   deliveryShare?: number;
   signalBar?: number;
   signalBarLabel?: string;
@@ -387,6 +388,7 @@ interface ScannedStock {
   momentumScore: number;
   finalScore?: number;
   confidenceScore?: number;
+  setupQualityScore?: number;
   qualificationTier?: "Tier A" | "Tier B" | "Tier C" | "Rejected";
   combinedRankScore?: number;
   expectedIntradayGain?: number;
@@ -399,6 +401,7 @@ interface ScannedStock {
   riskRewardRatio: number;
   riskReward?: string;
   breakoutProbability?: number;
+  setupProbabilityScore?: number;
   breakoutType?: string;
   trendStatus?: string;
   near52WeekHigh?: boolean;
@@ -413,14 +416,16 @@ interface ScannedStock {
   rs1M?: number;
   rs3M?: number;
   sectorRelativeStrengthVsNifty?: string;
-  adx?: { adx: number; plusDI: number; minusDI: number; status: string };
+  adx?: { adx: number | null; plusDI: number | null; minusDI: number | null; status: string; insufficientData?: boolean };
   weeklyRvol?: number;
   weeklyClv?: number;
   weeklyAboveEMA20?: boolean;
   weeklyEMA20AboveEMA50?: boolean;
-  weeklyAdx?: { adx: number; plusDI: number; minusDI: number; status: string };
+  weeklyAdx?: { adx: number | null; plusDI: number | null; minusDI: number | null; status: string; insufficientData?: boolean };
   atrPercent?: number;
   atr?: number;
+  atrEstimated?: boolean;
+  atrSource?: string;
   dataCompletenessScore?: number;
   dataProviderUsed?: string;
   accumRating?: string;
@@ -695,7 +700,7 @@ function PortfolioActionPanel({ action }: { action: PortfolioAction }) {
     <div className="col-span-2 border-t border-white/10 pt-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="text-[10px] font-black uppercase tracking-[0.2em] text-cyan-400">Portfolio Action</span>
-        <div className="flex items-center gap-2"><span className={`rounded-lg border px-2 py-1 text-xs font-black ${verdictClass}`}>{action.decision}</span><span className="text-xs text-slate-400">Confidence <strong className="text-white">{action.confidence}/100</strong></span></div>
+        <div className="flex items-center gap-2"><span className={`rounded-lg border px-2 py-1 text-xs font-black ${verdictClass}`}>{action.decision}</span><span className="text-xs text-slate-400">Setup Quality <strong className="text-white">{action.confidence}/100</strong></span></div>
       </div>
       <div className="mt-3 grid grid-cols-2 gap-2 text-[11px] sm:grid-cols-3 lg:grid-cols-6">
         <span className="rounded-lg bg-white/[0.04] p-2 text-slate-400">Score <strong className="block text-white">{action.score}/100</strong></span>
@@ -853,7 +858,7 @@ function getInstitutionalDossier(stock: StockData | null, pick: ScannedStock | n
       score: compositeScore,
       status: getMetricStatus(compositeScore),
       why: "Combines live data quality, momentum, confidence, trend, liquidity, risk control and price-volume integrity.",
-      evidence: `Data ${dataQuality}/100, momentum ${momentumScore}/100, confidence ${confidenceScore}/100.`
+      evidence: `Data ${dataQuality}/100, momentum ${momentumScore}/100, setup quality ${confidenceScore}/100.`
     },
     {
       label: "Quant Momentum",
@@ -1526,7 +1531,8 @@ function FOMiniTable({ title, rows }: { title: string; rows: Array<[string, stri
 function normalizeScannerToPick(stock: ScannedStock): CompactPickRow {
   const hasAdx = typeof stock.adx === "object";
   const target = stock.target2 || stock.targetPrice;
-  const atr = Math.max(stock.atr || stock.currentPrice * 0.025, stock.currentPrice * 0.005);
+  const atrEstimated = stock.atrEstimated ?? !(typeof stock.atr === "number" && stock.atr > 0);
+  const atr = Math.max(stock.atr ?? stock.currentPrice * 0.025, stock.currentPrice * 0.005);
   const entry = stock.entryPrice ?? Math.max(0.01, stock.currentPrice - atr * 0.35);
   const fallbackTarget = entry + atr * 2;
   const fallbackStop = Math.max(0.01, entry - atr * 1.5);
@@ -1564,6 +1570,7 @@ function normalizeScannerToPick(stock: ScannedStock): CompactPickRow {
     weeklyAdx: stock.weeklyAdx?.adx,
     atr: stock.atr,
     atrPct: stock.atrPercent,
+    atrEstimated,
     deliveryShare: stock.deliveryPercentage,
     signalBar: stock.signalBar,
     signalBarLabel: stock.signalBarLabel,
@@ -1679,7 +1686,7 @@ function DiagnosePanel({ row }: { row: CompactPickRow }) {
           <div className="rounded-2xl border border-white/10 bg-white/[0.04] p-2">
             <h4 className="text-xs font-black text-[#00B7FF]">Volatility Contraction</h4>
             <div className="mt-2 flex items-center justify-between gap-2">{hasAtr ? <AtrSparkline /> : <div className="grid h-10 w-[120px] place-items-center rounded-xl border border-dashed border-white/10 text-[10px] text-slate-500">ATR unavailable</div>}<div className="text-[11px] text-slate-300">ATR {row.atr !== undefined ? formatPrice(row.atr) : "--"}<br />ATR% {row.atrPct !== undefined ? row.atrPct.toFixed(2) : "--"}</div></div>
-            <span className="mt-2 inline-block rounded-xl bg-[#00B7FF]/[0.10] px-2 py-1 text-[10px] font-black text-[#BFEFFF]">{hasAtr ? "Live ATR from scanner feed" : "ATR data unavailable"}</span>
+            <span className="mt-2 inline-block rounded-xl bg-[#00B7FF]/[0.10] px-2 py-1 text-[10px] font-black text-[#BFEFFF]">{row.atrEstimated ? "Estimated ATR proxy" : hasAtr ? "Wilder ATR from scanner feed" : "ATR data unavailable"}</span>
           </div>
           <div className="rounded-2xl border border-white/10 bg-white/[0.04] p-2">
             <h4 className="text-xs font-black text-[#00B7FF]">Money Flow (FII/DII)</h4>
@@ -2032,7 +2039,7 @@ function ScannerTable({
         <table className="min-w-[1180px] w-full border-separate border-spacing-y-2 text-left text-xs">
           <thead className="text-slate-500">
             <tr>
-              {["#", "Tier", "Stock", "NSE Symbol", "Price", "Sector", scoreLabel, "Confidence", "Risk", "Entry", "Trade Setup", "Vol Surge", "RSI", "ADX", "ATR %", "Trend", "Why Selected", "Action"].map(header => (
+              {["#", "Tier", "Stock", "NSE Symbol", "Price", "Sector", scoreLabel, "Setup Quality", "Risk", "Entry", "Trade Setup", "Vol Surge", "RSI", "ADX", "ATR %", "Trend", "Why Selected", "Action"].map(header => (
                 <th key={header} className="px-3 py-2 font-black uppercase tracking-wider">{header}</th>
               ))}
             </tr>
@@ -2056,7 +2063,7 @@ function ScannerTable({
                   <td className="bg-white/[0.04] px-3 py-3">{formatPrice(stock.currentPrice)}</td>
                   <td className="bg-white/[0.04] px-3 py-3">{stock.sector}</td>
                   <td className="bg-white/[0.04] px-3 py-3"><strong className="text-emerald-400">{scoreFor(stock)}/100</strong></td>
-                  <td className="bg-white/[0.04] px-3 py-3"><strong className="text-[#00B7FF]">{stock.confidenceScore || scoreFor(stock)}/100</strong></td>
+                  <td className="bg-white/[0.04] px-3 py-3"><strong className="text-[#00B7FF]">{stock.setupQualityScore ?? stock.confidenceScore ?? scoreFor(stock)}/100</strong></td>
                   <td className="bg-white/[0.04] px-3 py-3"><span className={`rounded-xl border px-2 py-1 text-[10px] font-black ${getRiskClasses(stock.riskLabel)}`}>{stock.riskLabel || "MEDIUM RISK"}</span></td>
                   <td className="bg-white/[0.04] px-3 py-3"><span className={`rounded-xl px-2 py-1 text-[11px] font-black ${getEntryQualityClasses(stock.entryQuality)}`}>{stock.entryQuality || "B"}</span></td>
                   <td className="bg-white/[0.04] px-3 py-3">
@@ -2540,7 +2547,7 @@ export default function PremiumStockIntelligence({
     : null;
   const dashboardFocusPlan = dashboardFocusStock ? getAtrTradePlan(dashboardFocusStock, dashboardFocusPick) : null;
   const dashboardFocusScore = dashboardFocusPick?.momentumScore || (dashboardFocusStock ? getAiScore(dashboardFocusStock) : 0);
-  const dashboardFocusConfidence = dashboardFocusPick?.confidenceScore || dashboardFocusScore;
+  const dashboardFocusConfidence = dashboardFocusPick?.setupQualityScore ?? dashboardFocusPick?.confidenceScore ?? dashboardFocusScore;
   const dashboardFocusTrend = dashboardFocusPick
     ? dashboardFocusPick.emaStackBullish && dashboardFocusPick.aboveEMA20 && dashboardFocusPick.aboveEMA50 && dashboardFocusPick.aboveEMA200
       ? "Bullish"
@@ -2561,7 +2568,7 @@ export default function PremiumStockIntelligence({
         : "Trend continuation";
   const activeDetailPlan = activeStock ? getAtrTradePlan(activeStock, activeScannerStock) : null;
   const activeDetailScore = activeScannerStock?.momentumScore || (activeStock ? getAiScore(activeStock) : 0);
-  const activeConfidenceScore = activeScannerStock?.confidenceScore || activeDetailScore;
+  const activeConfidenceScore = activeScannerStock?.setupQualityScore ?? activeScannerStock?.confidenceScore ?? activeDetailScore;
   const activeTrendLabel = activeScannerStock
     ? activeScannerStock.emaStackBullish && activeScannerStock.aboveEMA20 && activeScannerStock.aboveEMA50 && activeScannerStock.aboveEMA200
       ? "Bullish"
@@ -2885,7 +2892,7 @@ export default function PremiumStockIntelligence({
     ].filter(Boolean);
 
     if (question.includes("idea") || question.includes("should i buy") || question.includes("buy")) {
-      return `${stockSymbol} is a ${verdict}: price is ${formatPrice(stockData.price, activeStock?.currency)}, RVOL is ${Number(stockData.rvol ?? 0).toFixed(2)}x, RSI is ${Number(stockData.rsi ?? 0).toFixed(1)}, and Green Signal is ${stockData.greenSignalScore ?? "--"}/100. Use ${entryText} as the preferred entry area and keep risk controlled near ${stopText}.`;
+      return `${stockSymbol} is a ${verdict}: price is ${formatPrice(stockData.price, activeStock?.currency)}, RVOL is ${Number(stockData.rvol ?? 0).toFixed(2)}x, RSI is ${Number(stockData.rsi ?? 0).toFixed(1)}, and Technical Setup Grade is ${stockData.greenSignalScore ?? "--"}/100. Use ${entryText} as the preferred entry area and keep risk controlled near ${stopText}.`;
     }
     if (question.includes("compare")) {
       const niftyChange = marketSummary?.nifty.changePercent ?? 0;
@@ -3455,7 +3462,7 @@ export default function PremiumStockIntelligence({
                       </div>
                       <div>
                         <strong className="text-lg text-rose-200">High downside vulnerability</strong>
-                        <p className="text-xs text-slate-400">Confidence {selectedBearSignal.confidence}%</p>
+                        <p className="text-xs text-slate-400">Setup Quality {selectedBearSignal.confidence}%</p>
                       </div>
                     </div>
                     <div className="mt-2 grid grid-cols-2 gap-2 text-[11px]">
@@ -3804,8 +3811,8 @@ export default function PremiumStockIntelligence({
 
                   <div className="mt-4 rounded-2xl border border-white/10 bg-white/[0.04] p-3">
                     <div className="mb-2 flex items-center justify-between gap-3">
-                      <span className="text-[10px] font-black uppercase tracking-widest text-slate-500">Green Signal Score</span>
-                      <strong className="text-xs font-black text-white">{selectedTopPickRow.greenSignalLevel || "GREEN SIGNAL"} / {Math.round(selectedTopPickRow.greenSignalScore ?? 0)}/100</strong>
+                      <span className="text-[10px] font-black uppercase tracking-widest text-slate-500">Technical Setup Grade</span>
+                      <strong className="text-xs font-black text-white">{selectedTopPickRow.greenSignalLevel || "UNRATED"} / {Math.round(selectedTopPickRow.greenSignalScore ?? 0)}/100</strong>
                     </div>
                     <div className="h-2 rounded-full bg-gray-800">
                       <div className={`h-2 rounded-full ${getGreenSignalColor(selectedTopPickRow.greenSignalScore)}`} style={{ width: `${Math.min(selectedTopPickRow.greenSignalScore ?? 0, 100)}%` }} />
@@ -4301,7 +4308,7 @@ export default function PremiumStockIntelligence({
                         </div>
                         <div className="min-w-0">
                           <h4 className="text-lg font-black text-emerald-400">{getSignal(dashboardFocusScore)}</h4>
-                          <p className="text-xs text-slate-400">Confidence {dashboardFocusConfidence}/100</p>
+                          <p className="text-xs text-slate-400">Setup Quality {dashboardFocusConfidence}/100</p>
                           <div className="mt-2 grid w-36 grid-cols-5 gap-1">
                             {[0, 1, 2, 3, 4].map(i => <span key={i} className={`h-3 rounded ${i < Math.max(1, Math.round(dashboardFocusConfidence / 20)) ? "bg-emerald-400" : "bg-white/10"}`} />)}
                           </div>
@@ -4312,7 +4319,7 @@ export default function PremiumStockIntelligence({
                         <div className="grid grid-cols-1 gap-2 md:grid-cols-2 2xl:grid-cols-1">
                           {(dashboardFocusReasons.length ? dashboardFocusReasons : [
                             { label: `Momentum score ${dashboardFocusPick.momentumScore}/100`, active: true },
-                            { label: `Confidence score ${dashboardFocusPick.confidenceScore}/100`, active: true },
+                            { label: `Setup quality score ${dashboardFocusPick.setupQualityScore ?? dashboardFocusPick.confidenceScore}/100`, active: true },
                             { label: `Tier ${dashboardFocusPick.qualificationTier || "B"} scanner result`, active: true }
                           ]).map(reason => (
                             <div key={reason.label} className="flex items-center gap-2 rounded-2xl bg-white/[0.03] px-3 py-2 text-xs">
@@ -4380,9 +4387,9 @@ export default function PremiumStockIntelligence({
 
                 <div className="rounded-[28px] border border-white/10 bg-[#0A1728]/80 p-4">
                   <div className="mb-3 flex items-center justify-between gap-3">
-                    <h3 className="text-sm font-black text-white">Green Signal</h3>
+                    <h3 className="text-sm font-black text-white">Technical Setup Grade</h3>
                     <span className="rounded-xl border border-emerald-400/20 px-2 py-1 text-[10px] font-black text-emerald-300">
-                      {dashboardFocusPick.greenSignalLevel || "GREEN SIGNAL"} · {Math.round(dashboardFocusPick.greenSignalScore ?? dashboardFocusScore)}/100
+                      {dashboardFocusPick.greenSignalLevel || "UNRATED"} · {Math.round(dashboardFocusPick.greenSignalScore ?? dashboardFocusScore)}/100
                     </span>
                   </div>
                   <div className="h-2 rounded-full bg-gray-800">
@@ -4630,7 +4637,7 @@ export default function PremiumStockIntelligence({
                       </div>
                       <div className="min-w-0">
                         <h4 className="text-xl font-black text-emerald-400">{getSignal(activeDetailScore)}</h4>
-                        <p className="text-sm text-slate-400">Confidence {activeConfidenceScore}/100</p>
+                        <p className="text-sm text-slate-400">Setup Quality {activeConfidenceScore}/100</p>
                         <div className="mt-3 grid grid-cols-5 gap-1">
                           {[0, 1, 2, 3, 4].map(i => <span key={i} className="h-4 rounded bg-emerald-400" />)}
                         </div>
@@ -4653,7 +4660,7 @@ export default function PremiumStockIntelligence({
                       {(activeScannerStock?.greenSignalScore !== undefined || activeScannerStock?.greenSignalLevel) && (
                         <div className="mt-4 border-t border-white/10 pt-3">
                           <span className="inline-flex rounded-xl border border-emerald-400/20 bg-emerald-400/[0.08] px-2 py-1 text-[10px] font-black uppercase tracking-wider text-emerald-300">
-                            {activeScannerStock?.greenSignalLevel || "GREEN SIGNAL"} · {Math.round(activeScannerStock?.greenSignalScore ?? 0)}/100
+                            Technical Setup Grade: {activeScannerStock?.greenSignalLevel || "UNRATED"} · {Math.round(activeScannerStock?.greenSignalScore ?? 0)}/100
                           </span>
                           {(activeScannerStock?.greenSignalReasons?.length ?? 0) > 0 && (
                             <div className="mt-2 flex flex-col gap-1">
@@ -4706,7 +4713,7 @@ export default function PremiumStockIntelligence({
                     </div>
                     <div>
                       <h4 className="text-xl font-black text-emerald-400">{getSignal(activeDetailScore)}</h4>
-                      <p className="text-sm text-slate-400">Confidence {activeConfidenceScore}/100 from live scanner inputs</p>
+                      <p className="text-sm text-slate-400">Setup Quality {activeConfidenceScore}/100 from live scanner inputs</p>
                       <div className="mt-3 flex gap-1">
                         {[0, 1, 2, 3, 4].map(i => <span key={i} className="h-4 w-7 rounded bg-emerald-400" />)}
                       </div>
