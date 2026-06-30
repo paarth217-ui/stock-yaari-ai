@@ -14,7 +14,8 @@ export const dynamoTables = {
   intradayPositions: process.env.DYNAMODB_INTRADAY_POSITIONS_TABLE || "finpulse-intraday-positions",
   scanStageResults: process.env.DYNAMODB_SCAN_STAGE_RESULTS_TABLE || "finpulse-scan-stage-results",
   dailyRankingSnapshots: process.env.DYNAMODB_DAILY_RANKING_SNAPSHOTS_TABLE || "finpulse-daily-ranking-snapshots",
-  scannerState: process.env.DYNAMODB_SCANNER_STATE_TABLE || "finpulse-scanner-state"
+  scannerState: process.env.DYNAMODB_SCANNER_STATE_TABLE || "finpulse-scanner-state",
+  scannerPredictions: process.env.DYNAMODB_SCANNER_PREDICTIONS_TABLE || "finpulse-scanner-predictions"
 };
 
 const region = process.env.AWS_REGION || process.env.AWS_DEFAULT_REGION || "ap-south-1";

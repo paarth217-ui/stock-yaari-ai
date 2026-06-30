@@ -78,6 +78,27 @@ const tableSpecs: TableSpec[] = [
       { AttributeName: "stateKey", AttributeType: "S" },
       { AttributeName: "scope", AttributeType: "S" }
     ]
+  },
+  {
+    tableName: process.env.DYNAMODB_SCANNER_PREDICTIONS_TABLE || "finpulse-scanner-predictions",
+    keySchema: [
+      { AttributeName: "predictionId", KeyType: "HASH" }
+    ],
+    attributes: [
+      { AttributeName: "predictionId", AttributeType: "S" },
+      { AttributeName: "status", AttributeType: "S" },
+      { AttributeName: "scanTimestamp", AttributeType: "S" }
+    ],
+    globalSecondaryIndexes: [
+      {
+        IndexName: "status-created-index",
+        KeySchema: [
+          { AttributeName: "status", KeyType: "HASH" },
+          { AttributeName: "scanTimestamp", KeyType: "RANGE" }
+        ],
+        Projection: { ProjectionType: "ALL" }
+      }
+    ]
   }
 ];
 

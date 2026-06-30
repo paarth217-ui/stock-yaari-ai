@@ -17,6 +17,13 @@ import orderRouter from "./src/orders/order.routes";
 import { startLimitOrderMonitor } from "./src/orders/order.service";
 import { getDatabaseHealth, hasDatabaseConfig } from "./src/db/pool";
 import { putScanJob } from "./src/db/repositories";
+import {
+  batchPutScannerPredictions,
+  listScannerPredictions,
+  updateScannerPredictionOutcome,
+  type ScannerPredictionItem,
+  type ScannerPredictionStatus
+} from "./src/db/phase2.repositories";
 
 // Load environment variables
 dotenv.config();
@@ -3169,6 +3176,290 @@ function buildStageOneTables(allCandidates: any[]) {
   };
 }
 
+type ScannerPredictionCategory =
+  | "Top 10 Intraday"
+  | "Emerging Momentum"
+  | "Fresh Breakouts"
+  | "Weekly Swing"
+  | "Low Volatility High Momentum"
+  | "Institutional Accumulation";
+
+const SCANNER_CATEGORY_WINDOWS: Record<ScannerPredictionCategory, number> = {
+  "Top 10 Intraday": 1,
+  "Emerging Momentum": 5,
+  "Fresh Breakouts": 3,
+  "Weekly Swing": 10,
+  "Low Volatility High Momentum": 10,
+  "Institutional Accumulation": 5
+};
+
+function normalizePredictionPart(value: string) {
+  return value.trim().toUpperCase().replace(/[^A-Z0-9]+/g, "_").replace(/^_+|_+$/g, "");
+}
+
+function scannerPredictionId(modelVersion: string, scanDate: string, category: string, symbol: string) {
+  return `scannerPrediction#${normalizePredictionPart(modelVersion)}#${scanDate}#${normalizePredictionPart(category)}#${normalizePredictionPart(symbol)}`;
+}
+
+function finiteNumber(...values: unknown[]): number | undefined {
+  for (const value of values) {
+    const numeric = typeof value === "number" ? value : Number(value);
+    if (Number.isFinite(numeric) && numeric > 0) return numeric;
+  }
+  return undefined;
+}
+
+function toPredictionItem(
+  stock: any,
+  category: ScannerPredictionCategory,
+  rank: number,
+  scanDate: string,
+  scanTimestamp: string,
+  marketRegime: any
+): ScannerPredictionItem | null {
+  const symbol = normalizePredictionPart(String(stock.ticker || stock.symbol || ""));
+  const entryPrice = finiteNumber(stock.entryPrice, stock.suggestedBuyPrice, stock.currentPrice, stock.price, stock.close);
+  if (!symbol || !entryPrice) return null;
+
+  const setupQualityScore = finiteNumber(stock.setupQualityScore, stock.confidenceScore);
+  const technicalSetupGrade = finiteNumber(stock.greenSignalScore) ?? stock.greenSignalLevel;
+  const rawScoreSnapshot = {
+    volumeRatio: stock.volumeRatio ?? stock.rvol,
+    rsi: stock.rsi,
+    adx: stock.adx?.adx ?? stock.adx,
+    clv: stock.clv,
+    deliveryPercentage: stock.deliveryPercentage,
+    atrPercent: stock.atrPercent,
+    qualificationTier: stock.qualificationTier,
+    entryQuality: stock.entryQuality,
+    breakoutType: stock.breakoutType
+  };
+
+  return {
+    predictionId: scannerPredictionId(SCANNER_MODEL_VERSION, scanDate, category, symbol),
+    symbol,
+    stockName: stock.name || stock.company,
+    category,
+    scanDate,
+    scanTimestamp,
+    rank,
+    entryPrice,
+    entryPriceSource: stock.entryPrice ? "scanner_entry" : stock.suggestedBuyPrice ? "suggested_buy" : "scanner_price",
+    stopLoss: finiteNumber(stock.stopLoss),
+    target1: finiteNumber(stock.targetPrice, stock.t1),
+    target2: finiteNumber(stock.target2, stock.t2),
+    setupProbabilityScore: finiteNumber(stock.setupProbabilityScore, stock.breakoutProbability),
+    setupQualityScore,
+    technicalSetupGrade,
+    momentumScore: finiteNumber(stock.momentumScore),
+    finalScore: finiteNumber(stock.finalScore),
+    scoreInputs: {
+      finalScore: stock.finalScore,
+      momentumScore: stock.momentumScore,
+      setupQualityScore,
+      setupProbabilityScore: stock.setupProbabilityScore ?? stock.breakoutProbability
+    },
+    rawScoreSnapshot,
+    greenSignalReasons: Array.isArray(stock.greenSignalReasons) ? stock.greenSignalReasons.slice(0, 12) : undefined,
+    technicalSetupReasons: Array.isArray(stock.greenSignalReasons) ? stock.greenSignalReasons.slice(0, 12) : undefined,
+    marketRegime: marketRegime?.regimeLabel || marketRegime?.regime || marketRegime?.status,
+    sector: stock.sector,
+    sectorStrength: finiteNumber(stock.sectorStrength, stock.sectorStrengthScore),
+    modelVersion: SCANNER_MODEL_VERSION,
+    status: "OPEN",
+    evaluationWindowDays: SCANNER_CATEGORY_WINDOWS[category],
+    hitTarget1: false,
+    hitTarget2: false,
+    hitStopLoss: false,
+    createdAt: scanTimestamp,
+    updatedAt: scanTimestamp
+  };
+}
+
+function collectScannerPredictions(scannerResponse: any): ScannerPredictionItem[] {
+  const scanTimestamp = scannerResponse.timestamp || new Date().toISOString();
+  const scanDate = new Date(scanTimestamp).toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
+  const buckets: Array<{ category: ScannerPredictionCategory; rows: any[] }> = [
+    { category: "Top 10 Intraday", rows: scannerResponse.tables?.intradayMomentum || [] },
+    { category: "Emerging Momentum", rows: scannerResponse.tables?.emergingBreakouts || [] },
+    { category: "Fresh Breakouts", rows: scannerResponse.freshBreakouts || [] },
+    { category: "Weekly Swing", rows: scannerResponse.tables?.weeklySwing || [] },
+    { category: "Low Volatility High Momentum", rows: scannerResponse.tables?.lowVolatilityMomentum || [] },
+    { category: "Institutional Accumulation", rows: scannerResponse.tables?.institutionalAccumulation || scannerResponse.institutionalAccumulation || [] }
+  ];
+  const bestById = new Map<string, ScannerPredictionItem>();
+
+  for (const bucket of buckets) {
+    bucket.rows.forEach((stock, index) => {
+      const item = toPredictionItem(stock, bucket.category, index + 1, scanDate, scanTimestamp, scannerResponse.marketRegime);
+      if (!item) return;
+      const existing = bestById.get(item.predictionId);
+      if (!existing || (item.finalScore || item.momentumScore || 0) > (existing.finalScore || existing.momentumScore || 0)) {
+        bestById.set(item.predictionId, item);
+      }
+    });
+  }
+
+  return [...bestById.values()];
+}
+
+async function persistScannerPredictions(scannerResponse: any) {
+  const predictions = collectScannerPredictions(scannerResponse);
+  if (predictions.length === 0) return { saved: 0 };
+  const saved = await batchPutScannerPredictions(predictions);
+  return { saved };
+}
+
+function tradingDaysBetween(startIso: string, end = new Date()) {
+  const start = new Date(startIso);
+  let days = 0;
+  const cursor = new Date(start);
+  cursor.setHours(0, 0, 0, 0);
+  const final = new Date(end);
+  final.setHours(0, 0, 0, 0);
+  while (cursor < final) {
+    const day = cursor.getDay();
+    if (day !== 0 && day !== 6) days++;
+    cursor.setDate(cursor.getDate() + 1);
+  }
+  return days;
+}
+
+function inferPredictionGoal(prediction: ScannerPredictionItem, candle: any, entry: number) {
+  if (prediction.category === "Top 10 Intraday") return candle.high >= (prediction.target1 || entry * 1.02) || candle.high >= entry * 1.02;
+  if (prediction.category === "Emerging Momentum") return candle.high >= entry * 1.05;
+  if (prediction.category === "Fresh Breakouts") return candle.high >= entry * 1.03;
+  if (prediction.category === "Weekly Swing") return candle.high >= (prediction.target1 || entry * 1.05) || candle.high >= entry * 1.05;
+  if (prediction.category === "Low Volatility High Momentum") return candle.close > entry;
+  if (prediction.category === "Institutional Accumulation") return candle.close > entry;
+  return false;
+}
+
+async function evaluateOneScannerPrediction(prediction: ScannerPredictionItem) {
+  const now = new Date();
+  const daysSincePrediction = tradingDaysBetween(prediction.scanTimestamp, now);
+  try {
+    const history = await fetchLiveChart(prediction.symbol, { ...getYahooChartOptions("3M"), minPoints: 5, cacheScope: "3M" });
+    const startTime = new Date(prediction.scanTimestamp).getTime();
+    const windowEnd = new Date(prediction.scanTimestamp);
+    windowEnd.setDate(windowEnd.getDate() + prediction.evaluationWindowDays + 4);
+    const candles = history.filter(candle => {
+      const time = new Date(candle.date).getTime();
+      return time >= startTime && time <= windowEnd.getTime();
+    });
+
+    if (candles.length === 0) {
+      await updateScannerPredictionOutcome(prediction.predictionId, {
+        daysSincePrediction,
+        lastEvaluatedAt: now.toISOString(),
+        lastEvaluationError: "No OHLCV candles available after prediction timestamp"
+      });
+      return { updated: 1, status: prediction.status };
+    }
+
+    const entry = prediction.entryPrice;
+    const highs = candles.map(candle => candle.high);
+    const lows = candles.map(candle => candle.low);
+    const closes = candles.map(candle => candle.close);
+    const maxHigh = Math.max(...highs);
+    const minLow = Math.min(...lows);
+    const lastClose = closes[closes.length - 1];
+    const maxFavourableExcursionPct = ((maxHigh - entry) / entry) * 100;
+    const maxAdverseExcursionPct = ((minLow - entry) / entry) * 100;
+    const currentReturnPct = ((lastClose - entry) / entry) * 100;
+    const target1 = prediction.target1 || entry * 1.05;
+    const target2 = prediction.target2 || entry * 1.08;
+    const hitTarget1 = candles.some(candle => candle.high >= target1) || candles.some(candle => inferPredictionGoal(prediction, candle, entry));
+    const hitTarget2 = candles.some(candle => candle.high >= target2);
+    const hitStopLoss = prediction.stopLoss ? candles.some(candle => candle.low <= Number(prediction.stopLoss)) : false;
+    const firstTarget = candles.find(candle => candle.high >= target1 || inferPredictionGoal(prediction, candle, entry));
+    const firstStop = prediction.stopLoss ? candles.find(candle => candle.low <= Number(prediction.stopLoss)) : undefined;
+    const windowComplete = daysSincePrediction >= prediction.evaluationWindowDays;
+    let status: ScannerPredictionStatus = prediction.status;
+    let evaluationNote = prediction.evaluationNote;
+
+    if (hitTarget1 && hitStopLoss && firstTarget?.date === firstStop?.date) {
+      evaluationNote = "Target and stop both occurred inside the same daily candle; intraday ordering is unknown.";
+    }
+    if (hitTarget1) status = "GOAL_ACHIEVED";
+    else if (hitStopLoss) status = "STOP_HIT";
+    else if (windowComplete) status = "EXPIRED";
+    else status = "OPEN";
+
+    await updateScannerPredictionOutcome(prediction.predictionId, {
+      status,
+      currentReturnPct: Number(currentReturnPct.toFixed(2)),
+      maxFavourableExcursionPct: Number(maxFavourableExcursionPct.toFixed(2)),
+      maxAdverseExcursionPct: Number(maxAdverseExcursionPct.toFixed(2)),
+      hitTarget1,
+      hitTarget2,
+      hitStopLoss,
+      daysSincePrediction,
+      firstTargetHitAt: firstTarget?.date,
+      stopHitAt: firstStop?.date,
+      evaluationNote,
+      lastEvaluatedAt: now.toISOString(),
+      lastEvaluationError: undefined
+    });
+    return { updated: 1, status };
+  } catch (error) {
+    await updateScannerPredictionOutcome(prediction.predictionId, {
+      daysSincePrediction,
+      lastEvaluatedAt: now.toISOString(),
+      lastEvaluationError: error instanceof Error ? error.message : String(error)
+    });
+    return { updated: 1, status: "OPEN" as ScannerPredictionStatus };
+  }
+}
+
+async function evaluateOpenScannerPredictions() {
+  const open = await listScannerPredictions("OPEN", 250);
+  const results = await mapWithConcurrency(open, 3, evaluateOneScannerPrediction);
+  return {
+    evaluated: open.length,
+    updated: results.reduce((sum, item) => sum + (item.updated || 0), 0),
+    goalAchieved: results.filter(item => item.status === "GOAL_ACHIEVED").length,
+    stopHit: results.filter(item => item.status === "STOP_HIT").length,
+    expired: results.filter(item => item.status === "EXPIRED").length,
+    stillOpen: results.filter(item => item.status === "OPEN").length
+  };
+}
+
+function summarizeScannerPerformance(predictions: ScannerPredictionItem[]) {
+  const summarize = (rows: ScannerPredictionItem[]) => {
+    const completed = rows.filter(row => row.status !== "OPEN");
+    const goalAchieved = rows.filter(row => row.status === "GOAL_ACHIEVED");
+    const stopHit = rows.filter(row => row.status === "STOP_HIT");
+    const expired = rows.filter(row => row.status === "EXPIRED");
+    const avg = (values: Array<number | undefined>) => {
+      const valid = values.filter((value): value is number => Number.isFinite(value));
+      return valid.length ? Number((valid.reduce((sum, value) => sum + value, 0) / valid.length).toFixed(2)) : null;
+    };
+    return {
+      totalPredictions: rows.length,
+      openPredictions: rows.length - completed.length,
+      completedPredictions: completed.length,
+      goalAchieved: goalAchieved.length,
+      stopHit: stopHit.length,
+      expired: expired.length,
+      observedHitRate: completed.length > 0 ? Number(((goalAchieved.length / completed.length) * 100).toFixed(1)) : null,
+      averageReturnPct: avg(completed.map(row => row.currentReturnPct)),
+      averageMFEPct: avg(completed.map(row => row.maxFavourableExcursionPct)),
+      averageMAEPct: avg(completed.map(row => row.maxAdverseExcursionPct)),
+      averageDaysToTarget: avg(goalAchieved.map(row => row.daysSincePrediction)),
+      bestWinners: [...rows].sort((a, b) => (b.currentReturnPct ?? -999) - (a.currentReturnPct ?? -999)).slice(0, 5),
+      worstFailures: [...rows].sort((a, b) => (a.currentReturnPct ?? 999) - (b.currentReturnPct ?? 999)).slice(0, 5),
+      sampleSize: completed.length
+    };
+  };
+
+  const categories = [...new Set(predictions.map(row => row.category))].sort();
+  return {
+    overall: summarize(predictions),
+    byCategory: categories.map(category => ({ category, ...summarize(predictions.filter(row => row.category === category)) }))
+  };
+}
+
 // 2.5. GET /api/momentum-stocks
 // Evaluates and filters NSE/BSE stocks under INR 1000 to identify high-momentum breakouts
 app.get("/api/momentum-stocks", async (req, res) => {
@@ -4797,6 +5088,9 @@ app.get("/api/momentum-stocks", async (req, res) => {
     }).catch(error => {
       console.warn("[SCANNER] Failed to persist scan job to DynamoDB:", error instanceof Error ? error.message : error);
     });
+    persistScannerPredictions(scannerResponse).catch(error => {
+      console.warn("[SCANNER] Failed to persist scanner predictions to DynamoDB:", error instanceof Error ? error.message : error);
+    });
     if (scannerQuoteSuccessRate >= 0.1) {
       writeCache(scannerResultCache, scannerCacheKey, scannerResponse);
       currentActiveScannerSnapshots.set(scannerCacheKey, scannerResponse);
@@ -4823,6 +5117,43 @@ app.get("/api/momentum-stocks", async (req, res) => {
     scannerInFlight = null;
     console.error("Dashboard scan backend failed:", error);
     res.status(500).json({ error: "Quantitative momentum scanner failed to compile live indicators" });
+  }
+});
+
+app.get("/api/scanner-predictions/open", async (_req, res) => {
+  try {
+    const predictions = await listScannerPredictions("OPEN", 250);
+    res.json({ predictions });
+  } catch (error) {
+    res.status(503).json({ error: "Failed to load open scanner predictions", detail: error instanceof Error ? error.message : String(error) });
+  }
+});
+
+app.get("/api/scanner-predictions/completed", async (_req, res) => {
+  try {
+    const all = await listScannerPredictions(undefined, 500);
+    const predictions = all.filter(item => item.status === "GOAL_ACHIEVED" || item.status === "STOP_HIT" || item.status === "EXPIRED");
+    res.json({ predictions });
+  } catch (error) {
+    res.status(503).json({ error: "Failed to load completed scanner predictions", detail: error instanceof Error ? error.message : String(error) });
+  }
+});
+
+app.get("/api/scanner-performance/summary", async (_req, res) => {
+  try {
+    const predictions = await listScannerPredictions(undefined, 750);
+    res.json(summarizeScannerPerformance(predictions));
+  } catch (error) {
+    res.status(503).json({ error: "Failed to load scanner performance summary", detail: error instanceof Error ? error.message : String(error) });
+  }
+});
+
+app.post("/api/scanner-predictions/evaluate", async (_req, res) => {
+  try {
+    const result = await evaluateOpenScannerPredictions();
+    res.json(result);
+  } catch (error) {
+    res.status(503).json({ error: "Failed to evaluate scanner predictions", detail: error instanceof Error ? error.message : String(error) });
   }
 });
 
