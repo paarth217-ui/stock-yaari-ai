@@ -66,6 +66,7 @@ interface HeaderSearchSuggestion {
 const navItems = [
   { label: "Dashboard", icon: Home, section: "dashboard" },
   { label: "Top Picks", icon: Target, section: "topPicks" },
+  { label: "Scanner Performance", icon: Activity, section: "scannerPerformance" },
   { label: "Bear Signals", icon: TrendingDown, section: "bearSignals", badge: "NEW" },
   { label: "Watchlist", icon: Heart, section: "watchlist" },
   { label: "Markets", icon: BarChart3, section: "markets" },
@@ -2407,7 +2408,7 @@ export default function PremiumStockIntelligence({
   }, []);
 
   useEffect(() => {
-    if (activeSection === "topPicks") void refreshScannerPerformance();
+    if (activeSection === "scannerPerformance") void refreshScannerPerformance();
   }, [activeSection, scannerData?.scanId]);
 
   useEffect(() => {
@@ -2499,6 +2500,22 @@ export default function PremiumStockIntelligence({
     ? "Unavailable"
     : `${scannerPerformanceOverall.observedHitRate.toFixed(1)}%`;
   const categoryPerformanceRows = scannerPerformanceSummary?.byCategory || [];
+  const completedPredictionCount = scannerPerformanceOverall?.completedPredictions ?? 0;
+  const completedBestWinners = completedPredictionCount > 0
+    ? (scannerPerformanceOverall?.bestWinners || []).filter(item => item.status !== "OPEN").slice(0, 3)
+    : [];
+  const completedWorstFailures = completedPredictionCount > 0
+    ? (scannerPerformanceOverall?.worstFailures || []).filter(item => item.status !== "OPEN").slice(0, 3)
+    : [];
+  const formatPredictionStatus = (status: ScannerPrediction["status"]) => {
+    switch (status) {
+      case "GOAL_ACHIEVED": return "Goal Achieved";
+      case "STOP_HIT": return "Stop Hit";
+      case "EXPIRED": return "Expired";
+      case "OPEN": return "Still Open";
+      default: return status;
+    }
+  };
   const localMarketSession = getLocalNseMarketSession();
   const marketIsOpen = scannerData?.marketSession?.isOpen ?? localMarketSession.isOpen;
   const marketStatusLabel = scannerData?.marketSession?.statusLabel || localMarketSession.statusLabel;
@@ -3602,6 +3619,131 @@ export default function PremiumStockIntelligence({
                 )}
               </aside>
             </section>
+          ) : activeSection === "scannerPerformance" ? (
+            <section className="space-y-4">
+              <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+                <div>
+                  <p className="text-xs font-semibold uppercase tracking-widest text-cyan-400">Scanner Performance</p>
+                  <h2 className="text-2xl font-bold text-white">Observed Outcome Registry</h2>
+                  <p className="mt-1 text-xs text-slate-500">Observed scanner history only. Not calibrated probability.</p>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={() => void refreshScannerPerformance()}
+                    disabled={scannerPerformanceLoading}
+                    className="rounded-xl border border-white/10 px-3 py-2 text-xs font-black text-slate-300 disabled:opacity-50"
+                  >
+                    {scannerPerformanceLoading ? "Loading..." : "Refresh"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void evaluateScannerPredictions()}
+                    disabled={scannerEvaluationLoading}
+                    className="rounded-xl bg-cyan-500 px-3 py-2 text-xs font-black text-black disabled:opacity-50"
+                  >
+                    {scannerEvaluationLoading ? "Evaluating..." : "Evaluate Now"}
+                  </button>
+                </div>
+              </div>
+
+              {scannerPerformanceError && (
+                <div className="rounded-xl border border-amber-400/20 bg-amber-400/[0.08] p-3 text-xs text-amber-200">{scannerPerformanceError}</div>
+              )}
+
+              <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+                {[
+                  ["Overall Observed Hit Rate", observedHitRateText],
+                  ["Completed Predictions", scannerPerformanceOverall?.completedPredictions ?? 0],
+                  ["Open Predictions", scannerPerformanceOverall?.openPredictions ?? openScannerPredictions.length],
+                  ["Sample Size", scannerPerformanceOverall?.sampleSize ?? 0]
+                ].map(([label, value]) => (
+                  <div key={label} className="rounded-lg border border-gray-800 bg-[#0d1117] p-3">
+                    <p className="text-[10px] uppercase tracking-widest text-slate-500">{label}</p>
+                    <strong className="mt-1 block text-lg text-white">{value}</strong>
+                  </div>
+                ))}
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 xl:grid-cols-[1.2fr_0.8fr]">
+                <div className="overflow-hidden rounded-lg border border-gray-800 bg-[#0d1117]">
+                  <table className="w-full text-xs">
+                    <thead className="bg-white/[0.03] text-left uppercase tracking-wider text-slate-500">
+                      <tr>
+                        <th className="px-3 py-2">Category</th>
+                        <th className="px-3 py-2 text-right">Observed Hit Rate</th>
+                        <th className="px-3 py-2 text-right">Completed</th>
+                        <th className="px-3 py-2 text-right">Open</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {categoryPerformanceRows.slice(0, 8).map(row => (
+                        <tr key={row.category} className="border-t border-white/10">
+                          <td className="px-3 py-2 font-bold text-slate-200">{row.category}</td>
+                          <td className="px-3 py-2 text-right font-mono text-emerald-300">{row.observedHitRate === null ? "Unavailable" : `${row.observedHitRate.toFixed(1)}%`}</td>
+                          <td className="px-3 py-2 text-right font-mono text-slate-300">{row.completedPredictions}</td>
+                          <td className="px-3 py-2 text-right font-mono text-slate-300">{row.openPredictions}</td>
+                        </tr>
+                      ))}
+                      {categoryPerformanceRows.length === 0 && (
+                        <tr><td colSpan={4} className="px-3 py-5 text-center text-slate-500">No evaluated scanner history yet.</td></tr>
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+
+                <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-1">
+                  {[
+                    ["Best Winners", "text-emerald-300", completedBestWinners, "No completed winners yet.", "No completed winners found."],
+                    ["Worst Failures", "text-red-300", completedWorstFailures, "No completed failures yet.", "No completed failures found."]
+                  ].map(([title, colorClass, rows, emptyZero, emptySome]) => (
+                    <div key={title as string} className="rounded-lg border border-gray-800 bg-[#0d1117] p-3">
+                      <p className={`text-xs font-black uppercase tracking-widest ${colorClass}`}>{title as string}</p>
+                      <div className="mt-2 space-y-2">
+                        {(rows as ScannerPrediction[]).map(item => (
+                          <div key={item.predictionId} className="flex items-center justify-between gap-2 text-xs">
+                            <span className="truncate text-slate-200">{item.symbol}</span>
+                            <strong className="font-mono text-slate-200">{item.currentReturnPct?.toFixed(2) ?? "--"}%</strong>
+                          </div>
+                        ))}
+                        {(rows as ScannerPrediction[]).length === 0 && (
+                          <p className="text-xs text-slate-500">{completedPredictionCount === 0 ? emptyZero as string : emptySome as string}</p>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 xl:grid-cols-2">
+                <div className="rounded-lg border border-gray-800 bg-[#0d1117] p-3">
+                  <p className="mb-2 text-xs font-black uppercase tracking-widest text-cyan-300">Open Predictions</p>
+                  <div className="max-h-56 overflow-auto">
+                    {openScannerPredictions.slice(0, 12).map(item => (
+                      <div key={item.predictionId} className="grid grid-cols-[1fr_auto_auto] gap-2 border-t border-white/10 py-2 text-xs first:border-t-0">
+                        <span className="truncate font-bold text-slate-200">{item.symbol}</span>
+                        <span className="text-slate-500">{item.category}</span>
+                        <span className="text-cyan-300">{formatPredictionStatus(item.status)}</span>
+                      </div>
+                    ))}
+                    {openScannerPredictions.length === 0 && <p className="text-xs text-slate-500">No open prediction records.</p>}
+                  </div>
+                </div>
+                <div className="rounded-lg border border-gray-800 bg-[#0d1117] p-3">
+                  <p className="mb-2 text-xs font-black uppercase tracking-widest text-slate-300">Completed Predictions</p>
+                  <div className="max-h-56 overflow-auto">
+                    {completedScannerPredictions.slice(0, 12).map(item => (
+                      <div key={item.predictionId} className="grid grid-cols-[1fr_auto_auto] gap-2 border-t border-white/10 py-2 text-xs first:border-t-0">
+                        <span className="truncate font-bold text-slate-200">{item.symbol}</span>
+                        <span className={item.status === "GOAL_ACHIEVED" ? "text-emerald-300" : item.status === "STOP_HIT" ? "text-red-300" : "text-amber-200"}>{formatPredictionStatus(item.status)}</span>
+                        <span className="font-mono text-slate-300">{item.currentReturnPct?.toFixed(2) ?? "--"}%</span>
+                      </div>
+                    ))}
+                    {completedScannerPredictions.length === 0 && <p className="text-xs text-slate-500">No completed prediction records yet.</p>}
+                  </div>
+                </div>
+              </div>
+            </section>
           ) : activeSection === "topPicks" ? (
             <section className="space-y-4">
               <div className="flex items-center justify-between gap-4">
@@ -3668,131 +3810,6 @@ export default function PremiumStockIntelligence({
                 <div className="rounded-lg border border-gray-800 bg-[#0d1117] p-3">
                   <p className="mb-1 text-xs font-semibold text-cyan-400">Swing Upside</p>
                   <p className="text-xs text-gray-400">Calculated from live ATR trade plan: Target 2 minus entry, divided by entry. No fixed 18% cap.</p>
-                </div>
-              </div>
-
-              <div className="rounded-lg border border-cyan-400/20 bg-[#0d1117] p-4">
-                <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
-                  <div>
-                    <p className="text-xs font-black uppercase tracking-widest text-cyan-400">Scanner Performance</p>
-                    <h3 className="text-lg font-black text-white">Observed Outcome Registry</h3>
-                    <p className="mt-1 text-xs text-slate-500">Tracks whether prior setups reached their evaluation goal. This is observed history, not calibrated probability.</p>
-                  </div>
-                  <div className="flex flex-wrap gap-2">
-                    <button
-                      type="button"
-                      onClick={() => void refreshScannerPerformance()}
-                      disabled={scannerPerformanceLoading}
-                      className="rounded-xl border border-white/10 px-3 py-2 text-xs font-black text-slate-300 disabled:opacity-50"
-                    >
-                      {scannerPerformanceLoading ? "Loading..." : "Refresh"}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => void evaluateScannerPredictions()}
-                      disabled={scannerEvaluationLoading}
-                      className="rounded-xl bg-cyan-500 px-3 py-2 text-xs font-black text-black disabled:opacity-50"
-                    >
-                      {scannerEvaluationLoading ? "Evaluating..." : "Evaluate Now"}
-                    </button>
-                  </div>
-                </div>
-                {scannerPerformanceError && (
-                  <div className="mt-3 rounded-xl border border-amber-400/20 bg-amber-400/[0.08] p-3 text-xs text-amber-200">{scannerPerformanceError}</div>
-                )}
-                <div className="mt-4 grid grid-cols-2 gap-3 lg:grid-cols-4">
-                  {[
-                    ["Overall Observed Hit Rate", observedHitRateText],
-                    ["Completed Predictions", scannerPerformanceOverall?.completedPredictions ?? 0],
-                    ["Open Predictions", scannerPerformanceOverall?.openPredictions ?? openScannerPredictions.length],
-                    ["Sample Size", scannerPerformanceOverall?.sampleSize ?? 0]
-                  ].map(([label, value]) => (
-                    <div key={label} className="rounded-xl border border-white/10 bg-white/[0.035] p-3">
-                      <p className="text-[10px] uppercase tracking-widest text-slate-500">{label}</p>
-                      <strong className="mt-1 block text-lg text-white">{value}</strong>
-                    </div>
-                  ))}
-                </div>
-                <div className="mt-4 grid grid-cols-1 gap-3 xl:grid-cols-2">
-                  <div className="overflow-hidden rounded-xl border border-white/10">
-                    <table className="w-full text-xs">
-                      <thead className="bg-white/[0.03] text-left uppercase tracking-wider text-slate-500">
-                        <tr>
-                          <th className="px-3 py-2">Category</th>
-                          <th className="px-3 py-2 text-right">Observed Hit Rate</th>
-                          <th className="px-3 py-2 text-right">Completed</th>
-                          <th className="px-3 py-2 text-right">Open</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {categoryPerformanceRows.slice(0, 6).map(row => (
-                          <tr key={row.category} className="border-t border-white/10">
-                            <td className="px-3 py-2 font-bold text-slate-200">{row.category}</td>
-                            <td className="px-3 py-2 text-right font-mono text-emerald-300">{row.observedHitRate === null ? "Unavailable" : `${row.observedHitRate.toFixed(1)}%`}</td>
-                            <td className="px-3 py-2 text-right font-mono text-slate-300">{row.completedPredictions}</td>
-                            <td className="px-3 py-2 text-right font-mono text-slate-300">{row.openPredictions}</td>
-                          </tr>
-                        ))}
-                        {categoryPerformanceRows.length === 0 && (
-                          <tr><td colSpan={4} className="px-3 py-4 text-center text-slate-500">No evaluated scanner history yet.</td></tr>
-                        )}
-                      </tbody>
-                    </table>
-                  </div>
-                  <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-                    <div className="rounded-xl border border-white/10 bg-white/[0.03] p-3">
-                      <p className="text-xs font-black uppercase tracking-widest text-emerald-300">Best Winners</p>
-                      <div className="mt-2 space-y-2">
-                        {(scannerPerformanceOverall?.bestWinners || []).slice(0, 3).map(item => (
-                          <div key={item.predictionId} className="flex items-center justify-between gap-2 text-xs">
-                            <span className="truncate text-slate-200">{item.symbol}</span>
-                            <strong className="font-mono text-emerald-300">{item.currentReturnPct?.toFixed(2) ?? "--"}%</strong>
-                          </div>
-                        ))}
-                        {(scannerPerformanceOverall?.bestWinners?.length ?? 0) === 0 && <p className="text-xs text-slate-500">Awaiting completed outcomes.</p>}
-                      </div>
-                    </div>
-                    <div className="rounded-xl border border-white/10 bg-white/[0.03] p-3">
-                      <p className="text-xs font-black uppercase tracking-widest text-red-300">Worst Failures</p>
-                      <div className="mt-2 space-y-2">
-                        {(scannerPerformanceOverall?.worstFailures || []).slice(0, 3).map(item => (
-                          <div key={item.predictionId} className="flex items-center justify-between gap-2 text-xs">
-                            <span className="truncate text-slate-200">{item.symbol}</span>
-                            <strong className="font-mono text-red-300">{item.currentReturnPct?.toFixed(2) ?? "--"}%</strong>
-                          </div>
-                        ))}
-                        {(scannerPerformanceOverall?.worstFailures?.length ?? 0) === 0 && <p className="text-xs text-slate-500">Awaiting completed outcomes.</p>}
-                      </div>
-                    </div>
-                  </div>
-                </div>
-                <div className="mt-4 grid grid-cols-1 gap-3 xl:grid-cols-2">
-                  <div className="rounded-xl border border-white/10 bg-white/[0.03] p-3">
-                    <p className="mb-2 text-xs font-black uppercase tracking-widest text-cyan-300">Open Predictions</p>
-                    <div className="max-h-36 overflow-auto">
-                      {openScannerPredictions.slice(0, 8).map(item => (
-                        <div key={item.predictionId} className="grid grid-cols-[1fr_auto_auto] gap-2 border-t border-white/10 py-2 text-xs first:border-t-0">
-                          <span className="truncate font-bold text-slate-200">{item.symbol}</span>
-                          <span className="text-slate-500">{item.category}</span>
-                          <span className="text-cyan-300">{item.daysSincePrediction ?? 0}/{item.evaluationWindowDays}d</span>
-                        </div>
-                      ))}
-                      {openScannerPredictions.length === 0 && <p className="text-xs text-slate-500">No open prediction records.</p>}
-                    </div>
-                  </div>
-                  <div className="rounded-xl border border-white/10 bg-white/[0.03] p-3">
-                    <p className="mb-2 text-xs font-black uppercase tracking-widest text-slate-300">Completed Predictions</p>
-                    <div className="max-h-36 overflow-auto">
-                      {completedScannerPredictions.slice(0, 8).map(item => (
-                        <div key={item.predictionId} className="grid grid-cols-[1fr_auto_auto] gap-2 border-t border-white/10 py-2 text-xs first:border-t-0">
-                          <span className="truncate font-bold text-slate-200">{item.symbol}</span>
-                          <span className={item.status === "GOAL_ACHIEVED" ? "text-emerald-300" : item.status === "STOP_HIT" ? "text-red-300" : "text-amber-200"}>{item.status.replace(/_/g, " ")}</span>
-                          <span className="font-mono text-slate-300">{item.currentReturnPct?.toFixed(2) ?? "--"}%</span>
-                        </div>
-                      ))}
-                      {completedScannerPredictions.length === 0 && <p className="text-xs text-slate-500">No completed prediction records yet.</p>}
-                    </div>
-                  </div>
                 </div>
               </div>
 
