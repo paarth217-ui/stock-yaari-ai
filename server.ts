@@ -1,7 +1,6 @@
 import express from "express";
 import path from "path";
 import fs from "fs";
-import net from "net";
 import Fuse from "fuse.js";
 import { GoogleGenAI, Type } from "@google/genai";
 import dotenv from "dotenv";
@@ -15,8 +14,11 @@ import watchlistRouter from "./src/watchlist/watchlist.routes";
 import paperTradingRouter from "./src/routes/paperTrading";
 import orderRouter from "./src/orders/order.routes";
 import { startLimitOrderMonitor } from "./src/orders/order.service";
-import { getDatabaseHealth, hasDatabaseConfig } from "./src/db/pool";
+import { hasDatabaseConfig } from "./src/db/pool";
 import { putScanJob } from "./src/db/repositories";
+import { registerHealthRoutes } from "./src/server/health.routes";
+import { registerMarketDataRoutes } from "./src/server/market-data.routes";
+import { ensurePortAvailable, setupFrontendRuntime } from "./src/server/runtime";
 import {
   batchPutScannerPredictions,
   listScannerPredictions,
@@ -115,25 +117,6 @@ const CANONICAL_SECTORS = [
   }
 ];
 const CANONICAL_SECTOR_TICKERS = CANONICAL_SECTORS.flatMap(sector => sector.stocks);
-
-function ensurePortAvailable(port: number): Promise<boolean> {
-  return new Promise(resolve => {
-    const probe = net.createServer();
-    probe.once("error", (error: NodeJS.ErrnoException) => {
-      if (error.code === "EADDRINUSE") {
-        console.log(`FinPulse dev server already running on http://localhost:${port}. Reusing existing server.`);
-        resolve(false);
-        return;
-      }
-      console.error(`Unable to check port ${port}:`, error.message);
-      resolve(false);
-    });
-    probe.once("listening", () => {
-      probe.close(() => resolve(true));
-    });
-    probe.listen(port, "0.0.0.0");
-  });
-}
 
 type CacheEntry<T> = { value: T; timestamp: number };
 const priceDataCache = new Map<string, CacheEntry<any[]>>();
@@ -2291,10 +2274,7 @@ async function fetchLiveChart(ticker: string, options: ChartFetchOptions = {}): 
   liveChartInFlight.set(cacheKey, requestPromise);
   return requestPromise;
 }
-
-// 1. GET /api/market-status
-// Returns live market status for primary Indian benchmarks and volatility.
-app.get("/api/market-status", async (req, res) => {
+const marketStatusHandler = async (req, res) => {
   try {
     const fetchYahooIndex = async (ticker: string) => {
       const history = await fetchLiveChart(ticker);
@@ -2345,7 +2325,7 @@ app.get("/api/market-status", async (req, res) => {
   } catch (error) {
     res.status(500).json({ error: "Failed to assemble market indices" });
   }
-});
+};
 
 type SectorHeatmapPeriod = "day" | "week" | "month" | "quarter" | "year";
 
@@ -2538,10 +2518,7 @@ app.get("/api/stock-detail", async (req, res) => {
 app.get("/api/stock/:ticker", async (req, res) => {
   return sendStockDetailResponse(req.params.ticker, req.query.timeframe as string | undefined, res);
 });
-
-// 2. GET /api/stocks
-// Fetches daily price metrics, breakout flags, market caps, currencies, and indicators for selected stocks
-app.get("/api/stocks", async (req, res) => {
+const stocksHandler = async (req, res) => {
   try {
     const rawTickers = req.query.tickers as string;
     let list: string[] = [];
@@ -2574,7 +2551,7 @@ app.get("/api/stocks", async (req, res) => {
     console.error("API error fetching stocks:", error);
     res.status(500).json({ error: "Failed to retrieve stock statistics" });
   }
-});
+};
 
 // OHLCV-only accumulation proxy. This is not exchange delivery data; it is
 // derived from live candle close-location and relative volume.
@@ -3459,10 +3436,7 @@ function summarizeScannerPerformance(predictions: ScannerPredictionItem[]) {
     byCategory: categories.map(category => ({ category, ...summarize(predictions.filter(row => row.category === category)) }))
   };
 }
-
-// 2.5. GET /api/momentum-stocks
-// Evaluates and filters NSE/BSE stocks under INR 1000 to identify high-momentum breakouts
-app.get("/api/momentum-stocks", async (req, res) => {
+const momentumStocksHandler = async (req, res) => {
   let completeScan: ((value: any) => void) | null = null;
   let failScan: ((reason?: any) => void) | null = null;
   try {
@@ -5118,8 +5092,14 @@ app.get("/api/momentum-stocks", async (req, res) => {
     console.error("Dashboard scan backend failed:", error);
     res.status(500).json({ error: "Quantitative momentum scanner failed to compile live indicators" });
   }
-});
+};
 
+
+registerMarketDataRoutes(app, {
+  marketStatus: marketStatusHandler,
+  stocks: stocksHandler,
+  momentumStocks: momentumStocksHandler
+});
 app.get("/api/scanner-predictions/open", async (_req, res) => {
   try {
     const predictions = await listScannerPredictions("OPEN", 250);
@@ -5371,38 +5351,11 @@ app.get("/api/catalyst-status/:scanId", (req, res) => {
   });
 });
 
-app.get("/api/health", async (_req, res) => {
-  const database = await getDatabaseHealth();
-  res.json({
-    ...getRuntimeHealth(),
-    server: "healthy",
-    database: database.status,
-    ...(database.message ? { message: database.message } : {})
-  });
-});
-
-// Serve frontend build output or hook into Vite dev server
-const setupVite = async () => {
-  if (process.env.NODE_ENV !== "production") {
-    console.log("Injecting Vite dev middleware...");
-    const { createServer: createViteServer } = await import("vite");
-    const vite = await createViteServer({
-      server: { middlewareMode: true },
-      appType: "spa",
-    });
-    app.use(vite.middlewares);
-  } else {
-    const distPath = path.join(process.cwd(), "dist");
-    app.use(express.static(distPath));
-    app.get("*", (req, res) => {
-      res.sendFile(path.join(distPath, "index.html"));
-    });
-  }
-};
+registerHealthRoutes(app, getRuntimeHealth);
 
 ensurePortAvailable(PORT).then(isAvailable => {
   if (!isAvailable) return;
-  setupVite().then(() => {
+  setupFrontendRuntime(app).then(() => {
     const server = app.listen(PORT, "0.0.0.0", () => {
       console.log(`FinPulse backend operational on http://0.0.0.0:${PORT}`);
     });

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { StockData, MarketSummary, AIAnalysis, Holding, PaperTransaction, AISignalLog, EquityCurvePoint } from "./types";
 import MarketIndicesHeader from "./components/MarketIndicesHeader";
 import TopGainersDiscovery from "./components/TopGainersDiscovery";
@@ -8,10 +8,11 @@ import WatchlistManager from "./components/WatchlistManager";
 import MomentumDashboard from "./components/MomentumDashboard";
 import StockSearchBar from "./components/StockSearchBar";
 import PaperTradingCockpit from "./components/PaperTradingCockpit";
-import PremiumStockIntelligence from "./components/PremiumStockIntelligence";
 import { AlertTriangle, BarChart3, BriefcaseBusiness, X, Zap } from "lucide-react";
 import { calculatePartialSell } from "./services/positionMath";
 import { useAuth } from "./auth/AuthContext";
+
+const PremiumStockIntelligence = lazy(() => import("./components/PremiumStockIntelligence"));
 
 const INITIAL_WATCHLIST = ["HINDCOPPER.NS", "STLTECH.NS", "ADANIENT.NS", "RELIANCE.NS", "TCS.NS"];
 const INITIAL_PAPER_BALANCE = 100000;
@@ -232,31 +233,31 @@ function StockSignalBar({
 export default function App() {
   const auth = useAuth();
   const [watchlist, setWatchlist] = useState<string[]>(() => {
-    return readStoredValue("stock_yaari_watchlist", INITIAL_WATCHLIST);
+    return readStoredValue("finpulse_watchlist", INITIAL_WATCHLIST);
   });
 
   // Paper Trading Core State Setup
   const [paperBalance, setPaperBalance] = useState<number>(() => {
-    const saved = localStorage.getItem("stock_yaari_paper_balance");
+    const saved = localStorage.getItem("finpulse_paper_balance");
     const parsed = saved ? parseFloat(saved) : NaN;
     return Number.isFinite(parsed) && parsed > 5000 ? parsed : INITIAL_PAPER_BALANCE;
   });
 
   const [paperHoldings, setPaperHoldings] = useState<Holding[]>(() => {
-    const saved = readStoredValue("stock_yaari_paper_holdings", INITIAL_PAPER_HOLDINGS);
+    const saved = readStoredValue("finpulse_paper_holdings", INITIAL_PAPER_HOLDINGS);
     return Array.isArray(saved) && saved.length > 0 ? saved : INITIAL_PAPER_HOLDINGS;
   });
 
   const [paperTransactions, setPaperTransactions] = useState<PaperTransaction[]>(() => {
-    return readStoredValue("stock_yaari_paper_txs", []);
+    return readStoredValue("finpulse_paper_txs", []);
   });
 
   const [paperSignals, setPaperSignals] = useState<AISignalLog[]>(() => {
-    return readStoredValue("stock_yaari_paper_signals", []);
+    return readStoredValue("finpulse_paper_signals", []);
   });
 
   const [paperEquityHistory, setPaperEquityHistory] = useState<EquityCurvePoint[]>(() => {
-    return readStoredValue("stock_yaari_paper_equity", [{
+    return readStoredValue("finpulse_paper_equity", [{
       date: new Date().toISOString().split('T')[0], 
       value: INITIAL_PAPER_BALANCE, 
       description: "Initial Account Balance" 
@@ -264,11 +265,11 @@ export default function App() {
   });
 
   const [paperLastCreditDate, setPaperLastCreditDate] = useState<string>(() => {
-    return localStorage.getItem("stock_yaari_last_credit_date") || "";
+    return localStorage.getItem("finpulse_last_credit_date") || "";
   });
 
   const [paperTotalCashReceived, setPaperTotalCashReceived] = useState<number>(() => {
-    const saved = localStorage.getItem("stock_yaari_total_cash_received");
+    const saved = localStorage.getItem("finpulse_total_cash_received");
     const parsed = saved ? parseFloat(saved) : NaN;
     return Number.isFinite(parsed) && parsed > 5000 ? parsed : INITIAL_PAPER_BALANCE;
   });
@@ -285,7 +286,7 @@ export default function App() {
   const [orderType, setOrderType] = useState<"MARKET" | "LIMIT">("MARKET");
   const [limitTargetPrice, setLimitTargetPrice] = useState("");
   const [pendingLimitOrders, setPendingLimitOrders] = useState<PendingLimitOrder[]>(() => {
-    return readStoredValue("stock_yaari_pending_limit_orders", []);
+    return readStoredValue("finpulse_pending_limit_orders", []);
   });
 
   const [selectedTicker, setSelectedTicker] = useState<string>("HINDCOPPER.NS");
@@ -310,40 +311,40 @@ export default function App() {
 
   // Sync Paper Trading Core to localStorage
   useEffect(() => {
-    localStorage.setItem("stock_yaari_paper_balance", paperBalance.toString());
+    localStorage.setItem("finpulse_paper_balance", paperBalance.toString());
   }, [paperBalance]);
 
   useEffect(() => {
-    localStorage.setItem("stock_yaari_paper_holdings", JSON.stringify(paperHoldings));
+    localStorage.setItem("finpulse_paper_holdings", JSON.stringify(paperHoldings));
   }, [paperHoldings]);
 
   useEffect(() => {
-    localStorage.setItem("stock_yaari_paper_txs", JSON.stringify(paperTransactions));
+    localStorage.setItem("finpulse_paper_txs", JSON.stringify(paperTransactions));
   }, [paperTransactions]);
 
   useEffect(() => {
-    localStorage.setItem("stock_yaari_paper_signals", JSON.stringify(paperSignals));
+    localStorage.setItem("finpulse_paper_signals", JSON.stringify(paperSignals));
   }, [paperSignals]);
 
   useEffect(() => {
-    localStorage.setItem("stock_yaari_paper_equity", JSON.stringify(paperEquityHistory));
+    localStorage.setItem("finpulse_paper_equity", JSON.stringify(paperEquityHistory));
   }, [paperEquityHistory]);
 
   useEffect(() => {
-    localStorage.setItem("stock_yaari_pending_limit_orders", JSON.stringify(pendingLimitOrders));
+    localStorage.setItem("finpulse_pending_limit_orders", JSON.stringify(pendingLimitOrders));
   }, [pendingLimitOrders]);
 
   useEffect(() => {
-    localStorage.setItem("stock_yaari_last_credit_date", paperLastCreditDate);
+    localStorage.setItem("finpulse_last_credit_date", paperLastCreditDate);
   }, [paperLastCreditDate]);
 
   useEffect(() => {
-    localStorage.setItem("stock_yaari_total_cash_received", paperTotalCashReceived.toString());
+    localStorage.setItem("finpulse_total_cash_received", paperTotalCashReceived.toString());
   }, [paperTotalCashReceived]);
 
   // Sync Watchlist to localStorage
   useEffect(() => {
-    localStorage.setItem("stock_yaari_watchlist", JSON.stringify(watchlist));
+    localStorage.setItem("finpulse_watchlist", JSON.stringify(watchlist));
   }, [watchlist]);
 
   // Fetch index indices (Nifty, Sensex, Copper)
@@ -558,14 +559,14 @@ export default function App() {
     };
 
     const todayStr = getLocalTodayString();
-    const lastCredit = localStorage.getItem("stock_yaari_last_credit_date");
+    const lastCredit = localStorage.getItem("finpulse_last_credit_date");
 
     if (!lastCredit) {
       setPaperLastCreditDate(todayStr);
-      localStorage.setItem("stock_yaari_last_credit_date", todayStr);
-      if (!localStorage.getItem("stock_yaari_total_cash_received")) {
+      localStorage.setItem("finpulse_last_credit_date", todayStr);
+      if (!localStorage.getItem("finpulse_total_cash_received")) {
         setPaperTotalCashReceived(INITIAL_PAPER_BALANCE);
-        localStorage.setItem("stock_yaari_total_cash_received", String(INITIAL_PAPER_BALANCE));
+        localStorage.setItem("finpulse_total_cash_received", String(INITIAL_PAPER_BALANCE));
       }
     } else if (lastCredit !== todayStr) {
       const missedDates = getDatesBetween(lastCredit, todayStr);
@@ -605,7 +606,7 @@ export default function App() {
         });
 
         setPaperLastCreditDate(todayStr);
-        localStorage.setItem("stock_yaari_last_credit_date", todayStr);
+        localStorage.setItem("finpulse_last_credit_date", todayStr);
       }
     }
 
@@ -872,8 +873,8 @@ export default function App() {
     setPaperTotalCashReceived(INITIAL_PAPER_BALANCE);
     setPaperLastCreditDate(todayStr);
     
-    localStorage.setItem("stock_yaari_last_credit_date", todayStr);
-    localStorage.setItem("stock_yaari_total_cash_received", String(INITIAL_PAPER_BALANCE));
+    localStorage.setItem("finpulse_last_credit_date", todayStr);
+    localStorage.setItem("finpulse_total_cash_received", String(INITIAL_PAPER_BALANCE));
 
     setPaperEquityHistory([
       { 
@@ -1032,28 +1033,30 @@ export default function App() {
   if (activeView === "MARKETS") {
     return (
       <>
-        <PremiumStockIntelligence
-          stocks={stocksData}
-          selectedTicker={selectedTicker}
-          marketSummary={marketSummary}
-          watchlist={watchlist}
-          userTickers={getQueryTickersList(watchlist, searchedTickers, selectedTicker, paperHoldings)}
-          loading={loadingStocks || loadingIndices}
-          paperBalance={paperBalance}
-          holdings={paperHoldings}
-          pendingLimitOrders={pendingLimitOrders}
-          stocksLatestPrices={stocksLatestPrices}
-          onSelectTicker={handleSelectSearchedTicker}
-          onAddWatchlist={handleAddTicker}
-          onRemoveWatchlist={handleRemoveTicker}
-          onOpenPaperBuy={handleOpenPaperBuy}
-          onSellPosition={executeSellStock}
-          onCancelLimitOrder={cancelPendingLimitOrder}
-          onPaperBalanceChange={setPaperBalance}
-          onRefresh={handleMasterRefresh}
-          newsData={activeNewsData}
-          newsLoading={activeNewsLoading}
-        />
+        <Suspense fallback={<div className="min-h-screen bg-[#06101D] p-6 text-sm font-bold text-slate-400">Loading FinPulse intelligence...</div>}>
+          <PremiumStockIntelligence
+            stocks={stocksData}
+            selectedTicker={selectedTicker}
+            marketSummary={marketSummary}
+            watchlist={watchlist}
+            userTickers={getQueryTickersList(watchlist, searchedTickers, selectedTicker, paperHoldings)}
+            loading={loadingStocks || loadingIndices}
+            paperBalance={paperBalance}
+            holdings={paperHoldings}
+            pendingLimitOrders={pendingLimitOrders}
+            stocksLatestPrices={stocksLatestPrices}
+            onSelectTicker={handleSelectSearchedTicker}
+            onAddWatchlist={handleAddTicker}
+            onRemoveWatchlist={handleRemoveTicker}
+            onOpenPaperBuy={handleOpenPaperBuy}
+            onSellPosition={executeSellStock}
+            onCancelLimitOrder={cancelPendingLimitOrder}
+            onPaperBalanceChange={setPaperBalance}
+            onRefresh={handleMasterRefresh}
+            newsData={activeNewsData}
+            newsLoading={activeNewsLoading}
+          />
+        </Suspense>
         {compactTradeModal}
       </>
     );
@@ -1219,7 +1222,7 @@ export default function App() {
 
       {/* 3. Humble Terminal status footer */}
       <footer className="bg-hd-panel border-t border-hd-border py-3 text-center text-hd-gray-muted text-[10px] font-mono select-none" id="main-terminal-footer">
-        STOCK YAARI AI | SENIOR QUANTITATIVE BREAKOUT ENGINE | REALTIME INTEGRATION CORE
+        FINPULSE | SENIOR QUANTITATIVE BREAKOUT ENGINE | REALTIME INTEGRATION CORE
       </footer>
 
       {/* 4. COCKPIT PAPER ORDER PLACEMENT MODAL */}

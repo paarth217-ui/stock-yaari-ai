@@ -1,4 +1,4 @@
-﻿import React, { FormEvent, MouseEvent as ReactMouseEvent, TouchEvent as ReactTouchEvent, useEffect, useMemo, useRef, useState } from "react";
+import React, { FormEvent, MouseEvent as ReactMouseEvent, TouchEvent as ReactTouchEvent, useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
   BarChart3,
@@ -34,7 +34,50 @@ import PaperOrderModal, { PaperOrderDirection, PaperProductType } from "./paperT
 import PaperTradingPage, { PaperUiPosition, PaperUiTrade } from "../pages/PaperTrading";
 import PendingOrdersPanel from "./PendingOrdersPanel";
 import { calculatePartialSell } from "../services/positionMath";
+import {
+  getPaperTradingUserId,
+  readSettingsPreferences,
+  SETTINGS_PREFS_KEY,
+  SETTINGS_PROFILE_KEY,
+  type SettingsPreferenceState,
+  type SettingsToggleKey
+} from "./premiumStockIntelligence/settingsStorage";
+import {
+  buildChatPrompt,
+  chatQuickPrompts,
+  MAX_MOMENTUM_UNIVERSE,
+  navItems,
+  PICKS_API_KEY,
+  quickActions,
+  type DashboardSection
+} from "./premiumStockIntelligence/dashboardConfig";
+import {
+  calculateEMA,
+  calculateRSISeries,
+  formatPrice,
+  getAiScore,
+  getLogoText,
+  getRisk,
+  getScannerExplanation,
+  getSignal,
+  getVolumeSurgePercent,
+  getWeeklySwingScore,
+  stripExchangeSuffix,
+  tickersMatch,
+  toNseTicker
+} from "./premiumStockIntelligence/marketHelpers";
+import type { SectorHeatmapPeriod } from "./premiumStockIntelligence/MarketsPanel";
+const MarketsPanel = React.lazy(() => import("./premiumStockIntelligence/MarketsPanel").then(module => ({ default: module.MarketsPanel })));
+const TopPicksPanel = React.lazy(() => import("./premiumStockIntelligence/TopPicksPanel").then(module => ({ default: module.TopPicksPanel })));
+const WatchlistPanel = React.lazy(() => import("./premiumStockIntelligence/WatchlistPanel").then(module => ({ default: module.WatchlistPanel })));
 
+function PanelFallback({ label }: { label: string }) {
+  return (
+    <div className="rounded-[28px] border border-white/10 bg-[#0A1728]/80 p-5 text-sm font-bold text-slate-400">
+      {label}
+    </div>
+  );
+}
 interface Props {
   stocks: StockData[];
   selectedTicker: string;
@@ -63,60 +106,11 @@ interface HeaderSearchSuggestion {
   name: string;
 }
 
-const navItems = [
-  { label: "Dashboard", icon: Home, section: "dashboard" },
-  { label: "Top Picks", icon: Target, section: "topPicks" },
-  { label: "Scanner Performance", icon: Activity, section: "scannerPerformance" },
-  { label: "Bear Signals", icon: TrendingDown, section: "bearSignals", badge: "NEW" },
-  { label: "Watchlist", icon: Heart, section: "watchlist" },
-  { label: "Markets", icon: BarChart3, section: "markets" },
-  { label: "News", icon: Newspaper, section: "news" },
-  { label: "Notifications", icon: BellRing, section: "notifications" },
-  { label: "Paper Trading", icon: Zap, section: "paperTrading" },
-  { label: "Portfolio", icon: BriefcaseBusiness, section: "portfolio" },
-  { label: "Settings", icon: Settings, section: "settings" }
-] as const;
-
-type DashboardSection = typeof navItems[number]["section"] | "stockDetail" | "ai";
-const MAX_MOMENTUM_UNIVERSE = 300;
-const PICKS_API_KEY = "YOUR_KEY_HERE";
-
 type TopPicksTab = "intraday" | "weekly" | "lowVol" | "breakouts";
 type WatchlistSortKey = "ticker" | "price" | "change" | "rsi";
 type NotificationCategory = "Trading" | "Portfolio" | "News" | "System" | "Risk";
 type NotificationPriority = "High" | "Medium" | "Low";
 type NotificationStatusFilter = "all" | "read" | "unread";
-type SettingsToggleKey = "priceAlerts" | "scannerSignals" | "squareOffWarnings" | "newsAlerts" | "autoSquareOff";
-
-type SettingsPreferenceState = Record<SettingsToggleKey, boolean> & {
-  defaultCapital: number;
-  defaultLeverage: "1x" | "2x" | "3x";
-};
-
-const SETTINGS_PREFS_KEY = "stock_yaari_settings_preferences";
-const SETTINGS_PROFILE_KEY = "stock_yaari_settings_profile_name";
-
-const defaultSettingsPreferences: SettingsPreferenceState = {
-  priceAlerts: true,
-  scannerSignals: true,
-  squareOffWarnings: true,
-  newsAlerts: true,
-  defaultCapital: 10000,
-  defaultLeverage: "3x",
-  autoSquareOff: true
-};
-
-function readSettingsPreferences(): SettingsPreferenceState {
-  try {
-    const saved = localStorage.getItem(SETTINGS_PREFS_KEY);
-    if (!saved) return defaultSettingsPreferences;
-    return { ...defaultSettingsPreferences, ...JSON.parse(saved) } as SettingsPreferenceState;
-  } catch {
-    localStorage.removeItem(SETTINGS_PREFS_KEY);
-    return defaultSettingsPreferences;
-  }
-}
-
 type AppNotification = {
   id: string;
   title: string;
@@ -128,90 +122,6 @@ type AppNotification = {
   ticker?: string;
 };
 
-type QuickActionKey =
-  | "user"
-  | "commodity"
-  | "asset"
-  | "portfolio"
-  | "watchlist"
-  | "alert"
-  | "template"
-  | "source"
-  | "client"
-  | "role";
-
-const quickActions: Array<{ key: QuickActionKey; label: string; description: string; Icon: typeof Plus; permitted: boolean }> = [
-  { key: "user", label: "Add New User", description: "Create platform user", Icon: UserPlus, permitted: true },
-  { key: "commodity", label: "Add New Commodity", description: "Track commodity asset", Icon: PackagePlus, permitted: true },
-  { key: "asset", label: "Add New Stock / Asset", description: "Add symbol to universe", Icon: TrendingUp, permitted: true },
-  { key: "portfolio", label: "Add New Portfolio", description: "Create model portfolio", Icon: BriefcaseBusiness, permitted: true },
-  { key: "watchlist", label: "Add New Watchlist", description: "Create watchlist group", Icon: ListPlus, permitted: true },
-  { key: "alert", label: "Add New Alert Rule", description: "Trigger price or signal alert", Icon: BellRing, permitted: true },
-  { key: "template", label: "Add New Notification Template", description: "Reusable message template", Icon: FileText, permitted: true },
-  { key: "source", label: "Add New Data Source / API", description: "Connect feed placeholder", Icon: Database, permitted: true },
-  { key: "client", label: "Add New Client / Organisation", description: "Create client entity", Icon: Building2, permitted: true },
-  { key: "role", label: "Add New Role / Permission", description: "Permission profile", Icon: ShieldCheck, permitted: true }
-];
-
-function getPaperTradingUserId(): string {
-  const stored = localStorage.getItem("stock_yaari_paper_user_id");
-  if (stored) return stored;
-  const generated = crypto.randomUUID();
-  localStorage.setItem("stock_yaari_paper_user_id", generated);
-  return generated;
-}
-
-const buildChatPrompt = (
-  userQuestion: string,
-  stockSymbol: string,
-  stockData: any
-) => `
-You are FinPulse AI Analyst for Indian NSE stocks.
-Current stock: ${stockSymbol}
-Stock data: ${JSON.stringify({
-  price: stockData.price,
-  dayChange: stockData.dayChange,
-  rvol: stockData.rvol,
-  rsi: stockData.rsi,
-  adx: stockData.adx,
-  greenSignalScore: stockData.greenSignalScore,
-  greenSignalLevel: stockData.greenSignalLevel,
-  candlestickPattern: stockData.candlestickPattern,
-  tier: stockData.tier,
-  entryQuality: stockData.entryQuality,
-  delivery: stockData.delivery,
-  entry: stockData.entry,
-  stopLoss: stockData.stopLoss,
-  target: stockData.target,
-})}
-
-User question: "${userQuestion}"
-
-Answer SPECIFICALLY about what the user asked.
-Keep answer under 4 sentences.
-Be direct and actionable.
-
-If asked about:
-- "idea" or "should I buy" -> give buy/avoid verdict with reason
-- "compare" -> compare this stock to market/sector
-- "bear signal" or "bearish" -> explain bearish risks
-- "target" or "price" -> give specific price targets
-- "risk" -> explain specific risks for this stock
-- "entry" -> suggest entry strategy
-- anything else -> answer that specific question
-
-Do NOT give a generic market overview.
-Do NOT repeat the same response for different questions.
-`;
-
-const chatQuickPrompts = [
-  "Should I buy?",
-  "What are the risks?",
-  "Best entry point?",
-  "Price target?",
-  "Compare to Nifty"
-];
-
 type SectorHeatmapStock = Pick<ScannedStock, "ticker" | "changePercent"> & Partial<ScannedStock>;
 
 type SectorLeaderView = {
@@ -221,8 +131,6 @@ type SectorLeaderView = {
   count: number;
   leaders: SectorHeatmapStock[];
 };
-
-type SectorHeatmapPeriod = "day" | "week" | "month" | "quarter" | "year";
 
 type SectorHeatmapResponse = {
   period: SectorHeatmapPeriod;
@@ -588,32 +496,6 @@ interface ScannerResponse {
   };
 }
 
-function formatPrice(value?: number, currency = "INR") {
-  if (value === undefined || Number.isNaN(value)) return "--";
-  const prefix = currency === "USD" ? "$" : "Rs ";
-  return `${prefix}${value.toLocaleString(currency === "USD" ? "en-US" : "en-IN", {
-    maximumFractionDigits: 2,
-    minimumFractionDigits: value > 100 ? 2 : 0
-  })}`;
-}
-
-function getLogoText(stock: { ticker: string }) {
-  return stock.ticker.replace(".NS", "").replace(".BO", "").slice(0, 2).toUpperCase();
-}
-
-function stripExchangeSuffix(ticker: string) {
-  return ticker.replace(".NS", "").replace(".BO", "").toUpperCase();
-}
-
-function toNseTicker(ticker: string) {
-  const cleanTicker = ticker.trim().toUpperCase();
-  return /\.(NS|BO)$/i.test(cleanTicker) ? cleanTicker : `${cleanTicker}.NS`;
-}
-
-function tickersMatch(left: string, right: string) {
-  return left.toUpperCase() === right.toUpperCase() || stripExchangeSuffix(left) === stripExchangeSuffix(right);
-}
-
 type PortfolioAction = {
   decision: "BUY MORE" | "HOLD" | "SELL";
   score: number;
@@ -717,59 +599,6 @@ function PortfolioActionPanel({ action }: { action: PortfolioAction }) {
       <div className="mt-2 flex flex-wrap gap-2 text-[9px] font-mono text-slate-500"><span>Trend {action.trendScore}/100</span><span>Upside {action.upsideScore}/100</span><span>Momentum {action.momentumScore}/100</span><span>Risk quality {action.riskScore}/100</span></div>
     </div>
   );
-}
-
-function getAiScore(stock: StockData) {
-  let score = 48;
-  if (stock.changePercent > 0) score += 10;
-  if (stock.isBreakout) score += 16;
-  if (stock.volumeRatio >= 1.5) score += 14;
-  if (stock.rsi >= 45 && stock.rsi <= 68) score += 10;
-  if (stock.macd?.status?.toLowerCase().includes("bull")) score += 8;
-  if (stock.sentiment?.sentiment === "POSITIVE") score += 6;
-  if (stock.rsi > 74) score -= 10;
-  if (stock.changePercent < -1.5) score -= 8;
-  return Math.max(28, Math.min(97, Math.round(score)));
-}
-
-function getSignal(score: number) {
-  if (score >= 86) return "Strong Buy";
-  if (score >= 74) return "Buy";
-  if (score >= 62) return "Watch";
-  return "Hold";
-}
-
-function getRisk(stock: StockData) {
-  if (stock.rsi > 72 || stock.volumeRatio < 0.65) return "Elevated";
-  if (stock.volumeRatio >= 1.5 && stock.rsi < 68) return "Controlled";
-  return "Moderate";
-}
-
-function getWeeklySwingScore(stock: ScannedStock) {
-  const trend = [stock.aboveEMA20, stock.aboveEMA50, stock.aboveEMA200, stock.emaStackBullish].filter(Boolean).length * 10;
-  const relative = Math.max(0, Math.min(25, 12 + (stock.rsAverage || 0)));
-  const volume = Math.max(0, Math.min(20, stock.volumeRatio * 7));
-  const riskReward = Math.max(0, Math.min(15, stock.riskRewardRatio * 5));
-  const sector = Math.max(0, Math.min(15, (stock.rs1M || 0) + 10));
-  return Math.max(0, Math.min(100, Math.round(trend + relative + volume + riskReward + sector)));
-}
-
-function getVolumeSurgePercent(stock: ScannedStock) {
-  return Math.round(Math.max(0, (stock.volumeRatio - 1) * 100));
-}
-
-function getScannerExplanation(stock: ScannedStock) {
-  const trigger = stock.breakoutType && stock.breakoutType !== "None"
-    ? stock.breakoutType
-    : stock.near52WeekHigh ? "Within 15% of 52-week high" : "Relative strength continuation";
-  const risk = (stock.atrPercent || 0) > 3.5
-    ? "ATR near upper risk band"
-    : stock.rsi > 70 ? "RSI approaching overbought zone" : "Watch failed volume follow-through";
-  return {
-    qualifies: `Score ${stock.momentumScore}/100 with ${stock.volumeRatio.toFixed(2)}x volume and RSI ${stock.rsi.toFixed(1)}.`,
-    trigger,
-    risk
-  };
 }
 
 type DossierStatus = "positive" | "neutral" | "warning" | "danger" | "unavailable";
@@ -1161,11 +990,11 @@ function getGreenSignalColor(score?: number) {
 }
 
 function isPositiveReason(reason: string) {
-  return reason.startsWith("✓") || reason.toUpperCase().startsWith("PASS:");
+  return reason.startsWith("?") || reason.toUpperCase().startsWith("PASS:");
 }
 
 function isNegativeReason(reason: string) {
-  return reason.startsWith("✗") || reason.toUpperCase().startsWith("FAIL:");
+  return reason.startsWith("?") || reason.toUpperCase().startsWith("FAIL:");
 }
 
 function getLocalNseMarketSession(now = new Date()) {
@@ -1281,35 +1110,6 @@ function buildDashboardPickFromStock(stock: StockData): ScannedStock {
     atr: stock.atr,
     qualificationTier: score >= 85 ? "Tier A" : score >= 75 ? "Tier B" : score >= 65 ? "Tier C" : "Rejected"
   };
-}
-
-function calculateEMA(values: number[], period: number) {
-  if (values.length === 0) return [];
-  const multiplier = 2 / (period + 1);
-  const ema: number[] = [];
-  let previous = values.slice(0, Math.min(period, values.length)).reduce((sum, value) => sum + value, 0) / Math.min(period, values.length);
-  values.forEach((value, index) => {
-    previous = index === 0 ? value : (value - previous) * multiplier + previous;
-    ema.push(previous);
-  });
-  return ema;
-}
-
-function calculateRSISeries(values: number[], period = 14) {
-  return values.map((_, index) => {
-    if (index < period) return 50;
-    const slice = values.slice(index - period, index + 1);
-    let gains = 0;
-    let losses = 0;
-    for (let i = 1; i < slice.length; i++) {
-      const change = slice[i] - slice[i - 1];
-      if (change >= 0) gains += change;
-      else losses += Math.abs(change);
-    }
-    if (losses === 0) return 100;
-    const rs = gains / losses;
-    return 100 - (100 / (1 + rs));
-  });
 }
 
 function MarketSparkline({ negative }: { negative: boolean }) {
@@ -1623,9 +1423,9 @@ function rvolBadge(rvol: number) {
 }
 
 function medal(rank: number) {
-  if (rank === 1) return "🥇";
-  if (rank === 2) return "🥈";
-  if (rank === 3) return "🥉";
+  if (rank === 1) return "??";
+  if (rank === 2) return "??";
+  if (rank === 3) return "??";
   return `#${rank}`;
 }
 
@@ -2253,7 +2053,7 @@ export default function PremiumStockIntelligence({
   const [notificationStatus, setNotificationStatus] = useState<NotificationStatusFilter>("all");
   const [readNotificationIds, setReadNotificationIds] = useState<Set<string>>(() => {
     try {
-      return new Set(JSON.parse(localStorage.getItem("stock_yaari_read_notifications") || "[]"));
+      return new Set(JSON.parse(localStorage.getItem("finpulse_read_notifications") || "[]"));
     } catch {
       return new Set();
     }
@@ -2269,7 +2069,7 @@ export default function PremiumStockIntelligence({
     setReadNotificationIds(prev => {
       const next = new Set(prev);
       ids.forEach(id => next.add(id));
-      localStorage.setItem("stock_yaari_read_notifications", JSON.stringify(Array.from(next)));
+      localStorage.setItem("finpulse_read_notifications", JSON.stringify(Array.from(next)));
       return next;
     });
   };
@@ -2561,10 +2361,10 @@ export default function PremiumStockIntelligence({
     ? compactTabRows.find(row => row.symbol === selectedTopPickSymbol) || null
     : null;
   const topPicksTabs: Array<{ id: TopPicksTab; label: string; count: number }> = [
-    { id: "intraday", label: "📈 Top 10 Intraday Momentum", count: 10 },
-    { id: "weekly", label: "📊 Top 15 Weekly Swing Momentum", count: 15 },
-    { id: "lowVol", label: "🔒 Top 10 Low-Vol High-Momentum", count: 10 },
-    { id: "breakouts", label: "🚀 Top 10 Emerging Breakouts", count: 10 }
+    { id: "intraday", label: "?? Top 10 Intraday Momentum", count: 10 },
+    { id: "weekly", label: "?? Top 15 Weekly Swing Momentum", count: 15 },
+    { id: "lowVol", label: "?? Top 10 Low-Vol High-Momentum", count: 10 },
+    { id: "breakouts", label: "?? Top 10 Emerging Breakouts", count: 10 }
   ];
   const avoidVolatileStocks = scannerResults
     .filter(stock => Math.abs(stock.changePercent) > 6 || (stock.atrPercent || 0) > 4)
@@ -3341,7 +3141,7 @@ export default function PremiumStockIntelligence({
                             {!readNotificationIds.has(note.id) && <span className="rounded-lg bg-emerald-400/15 px-2 py-0.5 text-[10px] font-black text-emerald-300">UNREAD</span>}
                           </div>
                           <p className="mt-2 text-sm text-slate-400">{note.message}</p>
-                          <p className="mt-1 text-[10px] uppercase tracking-widest text-slate-500">{note.time} · In-app · SMS · WhatsApp · Email · Push</p>
+                          <p className="mt-1 text-[10px] uppercase tracking-widest text-slate-500">{note.time} � In-app � SMS � WhatsApp � Email � Push</p>
                         </div>
                         <div className="flex shrink-0 gap-2">
                           <button onClick={() => markNotificationsRead([note.id])} className="rounded-xl border border-white/10 px-3 py-2 text-xs font-bold text-slate-300">Mark as Read</button>
@@ -3932,8 +3732,8 @@ export default function PremiumStockIntelligence({
                                     <button onClick={(event) => { event.stopPropagation(); toggleDiagnose(row); }} className="rounded-xl bg-[#00B7FF] px-2 py-1 text-[10px] font-black text-black">DIAGNOSE</button>
                                     {activeTopPicksTab === "intraday" && (
                                       <>
-                                        <button onClick={(event) => { event.stopPropagation(); setBuyChoice({ symbol: row.symbol, price: row.price }); }} className="rounded-xl border border-emerald-400/30 bg-emerald-400/10 px-2 py-1 text-[10px] font-black text-emerald-300">↑ BUY</button>
-                                        <button onClick={(event) => { event.stopPropagation(); setPaperOrder({ symbol: row.symbol, direction: "SHORT", price: row.price }); }} className="rounded-xl border border-rose-400/30 bg-rose-400/10 px-2 py-1 text-[10px] font-black text-rose-300">↓ PAPER SHORT</button>
+                                        <button onClick={(event) => { event.stopPropagation(); setBuyChoice({ symbol: row.symbol, price: row.price }); }} className="rounded-xl border border-emerald-400/30 bg-emerald-400/10 px-2 py-1 text-[10px] font-black text-emerald-300">? BUY</button>
+                                        <button onClick={(event) => { event.stopPropagation(); setPaperOrder({ symbol: row.symbol, direction: "SHORT", price: row.price }); }} className="rounded-xl border border-rose-400/30 bg-rose-400/10 px-2 py-1 text-[10px] font-black text-rose-300">? PAPER SHORT</button>
                                       </>
                                     )}
                                   </div>
@@ -3943,7 +3743,7 @@ export default function PremiumStockIntelligence({
                                 <tr>
                                   <td colSpan={12} className="px-0 py-1">
                                     <div className="rounded-2xl border border-amber-400/20 bg-amber-400/[0.08] px-4 py-3 text-sm text-amber-100 transition-all duration-150">
-                                      <strong>📢 CATALYST — </strong>{loadingCatalyst === row.symbol ? "Fetching catalyst..." : catalystCache[row.symbol] || "Fetching catalyst..."}
+                                      <strong>?? CATALYST � </strong>{loadingCatalyst === row.symbol ? "Fetching catalyst..." : catalystCache[row.symbol] || "Fetching catalyst..."}
                                     </div>
                                   </td>
                                 </tr>
@@ -4036,7 +3836,7 @@ export default function PremiumStockIntelligence({
                     <div className="flex items-start justify-between gap-3">
                       <div>
                         <p className="text-[10px] font-black uppercase tracking-widest text-slate-500">Candlestick Pattern</p>
-                        <h4 className="mt-1 text-base font-black text-white">🕯️ {normalizePatternName(selectedTopPickRow.candlestickPattern)}</h4>
+                        <h4 className="mt-1 text-base font-black text-white">??? {normalizePatternName(selectedTopPickRow.candlestickPattern)}</h4>
                         <p className="text-xs text-slate-400">{selectedTopPickRow.patternStrength || getPatternStrength(selectedTopPickRow.candlestickPattern)}</p>
                       </div>
                       <span className="rounded-xl border border-cyan-400/20 px-2 py-1 text-[10px] font-black text-cyan-300">
@@ -4119,7 +3919,7 @@ export default function PremiumStockIntelligence({
                       }}
                       className="text-left hover:text-[#00B7FF]"
                     >
-                      {label} {watchlistSortKey === key ? (watchlistSortAsc ? "↑" : "↓") : ""}
+                      {label} {watchlistSortKey === key ? (watchlistSortAsc ? "?" : "?") : ""}
                     </button>
                   ))}
                   <span>Volume</span>
@@ -4186,132 +3986,21 @@ export default function PremiumStockIntelligence({
           ) : (
           <>
           {activeSection === "markets" && (
-            <section className="mb-5 rounded-[28px] border border-[#00B7FF]/20 bg-[#081322] p-4 shadow-[0_24px_90px_rgba(0,0,0,.26)]">
-              <div className="mb-4 flex flex-col gap-3 xl:flex-row xl:items-end xl:justify-between">
-                <div>
-                  <p className="text-xs font-black uppercase tracking-widest text-[#00B7FF]">Markets</p>
-                  <h2 className="text-2xl font-black">Sector Heatmap</h2>
-                  <p className="text-sm text-slate-400">Treemap view of sector leadership and weakness from the live scanner universe.</p>
-                </div>
-                <span className="rounded-2xl border border-white/10 px-3 py-2 text-xs font-bold text-slate-400">{visibleSectorLeaders.length} sectors tracked</span>
-              </div>
-              <div className="mb-3 flex flex-col gap-3 xl:flex-row xl:items-center xl:justify-between">
-                <div className="flex flex-wrap gap-2">
-                  {(["day", "week", "month", "quarter", "year"] as SectorHeatmapPeriod[]).map(period => (
-                    <button
-                      key={period}
-                      type="button"
-                      onClick={() => setSectorPeriod(period)}
-                      className={`rounded-xl border px-3 py-2 text-xs font-black capitalize transition ${sectorPeriod === period ? "border-[#00B7FF]/60 bg-[#00B7FF]/20 text-[#BFEFFF]" : "border-white/10 bg-white/[0.04] text-slate-400 hover:text-white"}`}
-                    >
-                      {period}
-                    </button>
-                  ))}
-                </div>
-                {sectorHeatmapLoading && <span className="text-xs font-bold text-[#00B7FF]">Updating period data...</span>}
-                <div className="flex min-w-0 flex-col gap-2 sm:flex-row">
-                  <input
-                    value={sectorSearch}
-                    onChange={event => setSectorSearch(event.target.value)}
-                    className="min-w-0 rounded-xl border border-white/10 bg-white/[0.04] px-3 py-2 text-xs outline-none placeholder:text-slate-500"
-                    placeholder="Search sector..."
-                  />
-                  <select
-                    value={sectorMetric}
-                    onChange={event => setSectorMetric(event.target.value)}
-                    className="rounded-xl border border-white/10 bg-[#0A1728] px-3 py-2 text-xs font-bold text-slate-200 outline-none"
-                  >
-                    <option value="performance">Performance %</option>
-                    <option value="relativeStrength">Relative Strength</option>
-                    <option value="momentumScore">Momentum Score</option>
-                    <option value="volumeExpansion">Volume Expansion</option>
-                  </select>
-                </div>
-              </div>
-              <div className="relative h-[68vh] min-h-[520px] overflow-auto rounded-2xl border border-white/10 bg-[#08111f] p-0.5 md:overflow-hidden">
-                {sectorTreemapTiles.map(tile => {
-                  const cellArea = tile.width * tile.height;
-                  const large = cellArea > 850;
-                  const medium = cellArea > 420;
-                  const sectorFontSize = Math.max(9, Math.min(14, cellArea / 800));
-                  const bullish = tile.leaders.filter(stock => stock.changePercent >= 0).length;
-                  const bearish = tile.leaders.length - bullish;
-                  const topGainers = tile.leaders
-                    .filter(stock => stock.changePercent >= 0)
-                    .slice(0, 3)
-                    .map(stock => `${stock.ticker.replace(".NS", "").replace(".BO", "")} +${stock.changePercent.toFixed(2)}%`);
-                  const topLosers = tile.leaders
-                    .filter(stock => stock.changePercent < 0)
-                    .slice(0, 3)
-                    .map(stock => `${stock.ticker.replace(".NS", "").replace(".BO", "")} ${stock.changePercent.toFixed(2)}%`);
-                  const tooltip = [
-                    `${tile.sector}`,
-                    `Sector Strength: ${tile.avgChange >= 0 ? "+" : ""}${tile.avgChange.toFixed(2)}%`,
-                    `Sector Rank: #${tile.rank}`,
-                    `Bullish Stocks: ${bullish}`,
-                    `Bearish Stocks: ${bearish}`,
-                    `Average RS Score: ${Math.round(tile.avgScore)}/100`,
-                    `Top Gainers: ${topGainers.join(", ") || "None"}`,
-                    `Top Losers: ${topLosers.join(", ") || "None"}`
-                  ].join("\n");
-
-                  return (
-                    <div
-                      key={tile.sector}
-                      title={tooltip}
-                      aria-label={`${tile.sector}: ${tile.avgChange >= 0 ? "+" : ""}${tile.avgChange.toFixed(2)}%, ${tile.count} stocks`}
-                      className={`absolute overflow-hidden rounded-lg border border-white/[0.08] shadow-inner transition-all duration-500 hover:z-10 hover:scale-[1.01] hover:border-white/30 ${medium ? "p-3" : "p-1"} ${getSectorHeatColor(tile.avgChange)}`}
-                      style={{
-                        left: `${tile.x}%`,
-                        top: `${tile.y}%`,
-                        width: `${tile.width}%`,
-                        height: `${tile.height}%`
-                      }}
-                    >
-                      <div className="flex h-full min-h-0 flex-col justify-center">
-                        <div className="min-w-0 text-center">
-                          <h3
-                            title={tile.sector}
-                            className="block w-full break-words font-black uppercase tracking-normal"
-                            style={{ fontSize: `${sectorFontSize}px`, lineHeight: 1.1, overflowWrap: "anywhere" }}
-                          >
-                            {tile.sector}
-                          </h3>
-                          {medium && (
-                            <strong className={`mt-1 block font-mono ${large ? "text-3xl" : "text-lg"}`}>
-                              {tile.avgChange >= 0 ? "+" : ""}{tile.avgChange.toFixed(2)}%
-                            </strong>
-                          )}
-                          {large && <p className="mt-1 text-xs font-bold opacity-80">{tile.count} stocks</p>}
-                        </div>
-                        {large && (
-                          <div className="mt-3 space-y-1">
-                            {tile.leaders.slice(0, 3).map(stock => (
-                              <button
-                                key={`${tile.sector}-${stock.ticker}`}
-                                type="button"
-                                onClick={() => openStockDetail(stock.ticker)}
-                                className="flex w-full items-center justify-between rounded-md bg-black/15 px-2 py-1 text-left text-xs font-black backdrop-blur transition hover:bg-black/25"
-                              >
-                                <span>{stock.ticker.replace(".NS", "").replace(".BO", "")}</span>
-                                <span>{stock.changePercent >= 0 ? "+" : ""}{stock.changePercent.toFixed(2)}%</span>
-                              </button>
-                            ))}
-                          </div>
-                        )}
-                      </div>
-                    </div>
-                  );
-                })}
-                {sectorTreemapTiles.length === 0 && (
-                  <div className="grid h-full place-items-center rounded-2xl border border-dashed border-white/10 text-sm text-slate-500">
-                    No sector data matched this search.
-                  </div>
-                )}
-              </div>
-            </section>
+            <React.Suspense fallback={<PanelFallback label="Loading markets..." />}>
+            <MarketsPanel
+              visibleSectorCount={visibleSectorLeaders.length}
+              sectorPeriod={sectorPeriod}
+              setSectorPeriod={setSectorPeriod}
+              sectorHeatmapLoading={sectorHeatmapLoading}
+              sectorSearch={sectorSearch}
+              setSectorSearch={setSectorSearch}
+              sectorMetric={sectorMetric}
+              setSectorMetric={setSectorMetric}
+              sectorTreemapTiles={sectorTreemapTiles}
+              openStockDetail={openStockDetail}
+            />
+            </React.Suspense>
           )}
-
           {activeSection === "watchlist" && (
             <section className="mb-5 rounded-[28px] border border-[#00B7FF]/20 bg-[#081322] p-5 shadow-[0_24px_90px_rgba(0,0,0,.26)]">
               <div className="mb-4 flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
@@ -4390,61 +4079,22 @@ export default function PremiumStockIntelligence({
               </div>
             </div>
           </section>
-
-          <section className="mt-5 rounded-[28px] border border-white/10 bg-[#0A1728]/80 p-4 shadow-[0_26px_90px_rgba(0,0,0,.28)]">
-            <div className="mb-4 flex items-center justify-between">
-              <div>
-                <h2 className="flex items-center gap-2 text-xl font-black tracking-tight"><Sparkles className="text-[#00B7FF]" /> Today's Top 5 AI Picks</h2>
-                <p className="text-sm text-slate-400">Institutional scanner ranked by liquidity, trend, RS, volume, ADX, RSI, ATR and live OHLCV validation.</p>
-              </div>
-              <button onClick={() => navigate("topPicks")} className="hidden items-center gap-2 rounded-2xl border border-white/10 px-4 py-2 text-sm font-bold text-[#00B7FF] md:flex">View All Picks <ChevronRight size={16} /></button>
-            </div>
-            <div className="flex gap-3 overflow-x-auto pb-1">
-              {scannerLoading && topScannerPicks.length === 0 && [1, 2, 3, 4, 5].map(item => (
-                <div key={item} className="h-[118px] min-w-[190px] flex-1 animate-pulse rounded-3xl border border-white/10 bg-[#081322] p-3">
-                  <div className="h-7 w-20 rounded-2xl bg-white/10" />
-                  <div className="mt-3 h-10 rounded-2xl bg-white/5" />
-                  <div className="mt-3 h-5 rounded-2xl bg-white/10" />
-                </div>
-              ))}
-              {!scannerLoading && topScannerPicks.length === 0 && (
-                <div className="rounded-3xl border border-amber-400/20 bg-amber-400/[0.06] p-5 text-sm text-amber-100 xl:col-span-5">
-                  No stock passed the strict institutional momentum filters above 75/100 yet. The scan will keep running every 20 seconds with no simulated fallback.
-                </div>
-              )}
-              {topScannerPicks.map((stock, index) => {
-                const isSelected = dashboardFocusPick && tickersMatch(stock.ticker, dashboardFocusPick.ticker);
-                return (
-                  <button
-                    key={stock.ticker}
-                    type="button"
-                    onClick={() => selectDashboardPick(stock.ticker)}
-                    className={`group flex h-[132px] min-w-[190px] max-w-[240px] flex-1 flex-col overflow-hidden rounded-3xl border p-3 text-left transition hover:-translate-y-0.5 ${isSelected ? "border-emerald-400/60 bg-emerald-400/[0.06] shadow-[0_0_30px_rgba(34,197,94,.12)]" : "border-white/10 bg-[#081322] hover:border-[#00B7FF]/40"}`}
-                  >
-                    <div className="flex min-w-0 items-center justify-between gap-2">
-                      <span className={`grid h-7 w-7 shrink-0 place-items-center rounded-full text-xs font-black ${index === 0 ? "bg-emerald-400 text-black" : "bg-[#2563EB] text-white"}`}>{index + 1}</span>
-                      <strong className={`min-w-0 truncate text-right text-sm ${stock.changePercent >= 0 ? "text-emerald-400" : "text-red-400"}`}>
-                        {stock.changePercent >= 0 ? "+" : ""}{stock.changePercent.toFixed(2)}%
-                      </strong>
-                    </div>
-                    <strong className="mt-2 block min-w-0 truncate text-base leading-5 text-white">{stripExchangeSuffix(stock.ticker)}</strong>
-                    <div className="mt-1 h-9 shrink-0 overflow-hidden">
-                      {stocks.find(item => tickersMatch(item.ticker, stock.ticker)) || dashboardFocusStock ? (
-                        <MiniSparkline stock={(stocks.find(item => tickersMatch(item.ticker, stock.ticker)) || dashboardFocusStock) as StockData} className="h-9" />
-                      ) : (
-                        <MarketSparkline negative={stock.changePercent < 0} />
-                      )}
-                    </div>
-                    <div className="mt-auto grid min-w-0 grid-cols-[1fr_auto] items-end gap-2 overflow-hidden text-xs">
-                      <span className="min-w-0 truncate text-slate-500">Score</span>
-                      <strong className="min-w-0 max-w-full whitespace-normal break-words text-right text-sm leading-4 text-emerald-400">{stock.momentumScore}/100</strong>
-                    </div>
-                  </button>
-                );
-              })}
-            </div>
-          </section>
-
+          <React.Suspense fallback={<PanelFallback label="Loading top picks..." />}>
+          <TopPicksPanel
+            scannerLoading={scannerLoading}
+            topScannerPicks={topScannerPicks}
+            selectedTicker={dashboardFocusPick?.ticker}
+            stocks={stocks}
+            dashboardFocusStock={dashboardFocusStock}
+            onSelectPick={selectDashboardPick}
+            onViewAll={() => navigate("topPicks")}
+            renderSparkline={(stock, matchedStock) => matchedStock ? (
+              <MiniSparkline stock={matchedStock} className="h-9" />
+            ) : (
+              <MarketSparkline negative={stock.changePercent < 0} />
+            )}
+          />
+          </React.Suspense>
           {dashboardFocusPick && (
             <section className="mt-5 grid grid-cols-1 gap-4 xl:grid-cols-[minmax(0,1fr)_minmax(320px,340px)]">
               <div className="space-y-4">
@@ -4587,7 +4237,7 @@ export default function PremiumStockIntelligence({
                   <div className="mb-3 flex items-center justify-between gap-3">
                     <h3 className="text-sm font-black text-white">Technical Setup Grade</h3>
                     <span className="rounded-xl border border-emerald-400/20 px-2 py-1 text-[10px] font-black text-emerald-300">
-                      {dashboardFocusPick.greenSignalLevel || "UNRATED"} · {Math.round(dashboardFocusPick.greenSignalScore ?? dashboardFocusScore)}/100
+                      {dashboardFocusPick.greenSignalLevel || "UNRATED"} � {Math.round(dashboardFocusPick.greenSignalScore ?? dashboardFocusScore)}/100
                     </span>
                   </div>
                   <div className="h-2 rounded-full bg-gray-800">
@@ -4600,7 +4250,7 @@ export default function PremiumStockIntelligence({
                   </div>
                   <div className="mt-3 rounded-2xl border border-white/10 bg-white/[0.035] p-3">
                     <p className="text-[10px] font-black uppercase tracking-widest text-slate-500">Candlestick Pattern</p>
-                    <h4 className="mt-1 text-base font-black text-white">🕯️ {normalizePatternName(dashboardFocusPick.candlestickPattern || dashboardFocusPick.currentCandlestickPattern)}</h4>
+                    <h4 className="mt-1 text-base font-black text-white">??? {normalizePatternName(dashboardFocusPick.candlestickPattern || dashboardFocusPick.currentCandlestickPattern)}</h4>
                     <p className="text-xs text-slate-400">{dashboardFocusPick.patternStrength || getPatternStrength(dashboardFocusPick.candlestickPattern || dashboardFocusPick.currentCandlestickPattern)}</p>
                     <div className="mt-2 flex items-center justify-between rounded-xl bg-white/[0.04] px-3 py-2 text-xs">
                       <span className="text-slate-500">Previous Candle Direction</span>
@@ -4627,29 +4277,7 @@ export default function PremiumStockIntelligence({
                   </div>
                 </div>
 
-                <div className="rounded-[28px] border border-white/10 bg-[#0A1728]/80 p-5">
-                  <div className="mb-3 flex items-center justify-between">
-                    <h3 className="text-sm font-black">Watchlist ({watchlist.length})</h3>
-                    <button onClick={() => navigate("watchlist")} className="text-xs font-black text-[#00B7FF]">View All</button>
-                  </div>
-                  <div className="space-y-2 text-xs">
-                    {watchlist.slice(0, 5).map(ticker => {
-                      const watched = stocks.find(item => tickersMatch(item.ticker, ticker));
-                      return (
-                        <button key={`dash-watch-${ticker}`} onClick={() => openStockDetail(watched?.ticker || ticker)} className="compact-fit-row w-full min-w-0 rounded-2xl bg-white/[0.04] p-3 text-left hover:bg-white/[0.07]">
-                          <span>
-                            <strong className="block text-white">{stripExchangeSuffix(watched?.ticker || ticker)}</strong>
-                            <span className="block truncate text-slate-500">{watched?.name || "Saved ticker"}</span>
-                          </span>
-                          <strong className={watched && watched.changePercent >= 0 ? "text-emerald-400" : watched && watched.changePercent < 0 ? "text-red-400" : "text-slate-400"}>
-                            {watched ? `${watched.changePercent >= 0 ? "+" : ""}${watched.changePercent.toFixed(2)}%` : "--"}
-                          </strong>
-                        </button>
-                      );
-                    })}
-                    {watchlist.length === 0 && <p className="rounded-2xl border border-dashed border-white/10 p-3 text-slate-500">No watchlist stocks yet.</p>}
-                  </div>
-                </div>
+                <React.Suspense fallback={<PanelFallback label="Loading watchlist..." />}><WatchlistPanel watchlist={watchlist} stocks={stocks} idPrefix="dash" onViewAll={() => navigate("watchlist")} onOpenStock={openStockDetail} /></React.Suspense>
               </aside>
             </section>
           )}
@@ -4858,7 +4486,7 @@ export default function PremiumStockIntelligence({
                       {(activeScannerStock?.greenSignalScore !== undefined || activeScannerStock?.greenSignalLevel) && (
                         <div className="mt-4 border-t border-white/10 pt-3">
                           <span className="inline-flex rounded-xl border border-emerald-400/20 bg-emerald-400/[0.08] px-2 py-1 text-[10px] font-black uppercase tracking-wider text-emerald-300">
-                            Technical Setup Grade: {activeScannerStock?.greenSignalLevel || "UNRATED"} · {Math.round(activeScannerStock?.greenSignalScore ?? 0)}/100
+                            Technical Setup Grade: {activeScannerStock?.greenSignalLevel || "UNRATED"} � {Math.round(activeScannerStock?.greenSignalScore ?? 0)}/100
                           </span>
                           {(activeScannerStock?.greenSignalReasons?.length ?? 0) > 0 && (
                             <div className="mt-2 flex flex-col gap-1">
@@ -4960,29 +4588,7 @@ export default function PremiumStockIntelligence({
                     ))}
                   </div>
                 </div>
-                <div className="rounded-[28px] border border-white/10 bg-[#0A1728]/80 p-5">
-                  <div className="mb-3 flex items-center justify-between">
-                    <h3 className="text-sm font-black">Watchlist ({watchlist.length})</h3>
-                    <button onClick={() => navigate("watchlist")} className="text-xs font-black text-[#00B7FF]">View All</button>
-                  </div>
-                  <div className="space-y-2 text-xs">
-                    {watchlist.slice(0, 5).map(ticker => {
-                      const watched = stocks.find(item => tickersMatch(item.ticker, ticker));
-                      return (
-                        <button key={`detail-watch-${ticker}`} onClick={() => openStockDetail(watched?.ticker || ticker)} className="compact-fit-row w-full min-w-0 rounded-2xl bg-white/[0.04] p-3 text-left hover:bg-white/[0.07]">
-                          <span>
-                            <strong className="block text-white">{stripExchangeSuffix(watched?.ticker || ticker)}</strong>
-                            <span className="block truncate text-slate-500">{watched?.name || "Saved ticker"}</span>
-                          </span>
-                          <strong className={watched && watched.changePercent >= 0 ? "text-emerald-400" : watched && watched.changePercent < 0 ? "text-red-400" : "text-slate-400"}>
-                            {watched ? `${watched.changePercent >= 0 ? "+" : ""}${watched.changePercent.toFixed(2)}%` : "--"}
-                          </strong>
-                        </button>
-                      );
-                    })}
-                    {watchlist.length === 0 && <p className="rounded-2xl border border-dashed border-white/10 p-3 text-slate-500">No watchlist stocks yet.</p>}
-                  </div>
-                </div>
+                <React.Suspense fallback={<PanelFallback label="Loading watchlist..." />}><WatchlistPanel watchlist={watchlist} stocks={stocks} idPrefix="detail" onViewAll={() => navigate("watchlist")} onOpenStock={openStockDetail} /></React.Suspense>
               </div>
               </div>
             </section>
@@ -5028,7 +4634,7 @@ export default function PremiumStockIntelligence({
             <div className="flex items-start justify-between gap-4 border-b border-white/10 pb-4">
               <div>
                 <p className="text-[10px] font-black uppercase tracking-[0.24em] text-cyan-400">Choose Order Type</p>
-                <h2 className="mt-1 text-xl font-black text-white">{stripExchangeSuffix(buyChoice.symbol)} · BUY</h2>
+                <h2 className="mt-1 text-xl font-black text-white">{stripExchangeSuffix(buyChoice.symbol)} � BUY</h2>
                 <p className="mt-1 text-xs text-slate-400">Use delivery for your portfolio holdings, or intraday for 3x paper simulation.</p>
               </div>
               <button onClick={() => setBuyChoice(null)} className="rounded-lg border border-white/10 p-2 text-slate-400 hover:text-white" aria-label="Close"><X size={16} /></button>
@@ -5065,7 +4671,7 @@ export default function PremiumStockIntelligence({
         <div className="fixed inset-0 z-[125] grid place-items-center bg-black/70 p-4 backdrop-blur-sm" role="dialog" aria-modal="true" aria-label="Sell holding">
           <div className="w-full max-w-md rounded-2xl border border-red-400/20 bg-[#081524] p-5 shadow-[0_30px_100px_rgba(0,0,0,.7)]">
             <div className="flex items-start justify-between gap-4 border-b border-white/10 pb-4">
-              <div><p className="text-[10px] font-black uppercase tracking-[0.2em] text-red-300">Sell Holding</p><h3 className="mt-1 text-xl font-black text-white">{stripExchangeSuffix(portfolioSellOrder.ticker)}</h3><p className="text-xs text-slate-400">Owned: {portfolioSellOrder.ownedQuantity} · LTP: {formatPrice(portfolioSellOrder.currentPrice)}</p></div>
+              <div><p className="text-[10px] font-black uppercase tracking-[0.2em] text-red-300">Sell Holding</p><h3 className="mt-1 text-xl font-black text-white">{stripExchangeSuffix(portfolioSellOrder.ticker)}</h3><p className="text-xs text-slate-400">Owned: {portfolioSellOrder.ownedQuantity} � LTP: {formatPrice(portfolioSellOrder.currentPrice)}</p></div>
               <button onClick={() => setPortfolioSellOrder(null)} className="rounded-lg border border-white/10 p-2 text-slate-400"><X size={16} /></button>
             </div>
             <label className="mt-4 block text-xs font-bold text-slate-300">Quantity to sell
