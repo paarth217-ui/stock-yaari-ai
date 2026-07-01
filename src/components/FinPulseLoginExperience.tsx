@@ -2,6 +2,7 @@ import { motion } from "motion/react";
 import { Activity, BarChart3, BellRing, BrainCircuit, Newspaper, Radar, ShieldCheck, Sparkles, WalletCards } from "lucide-react";
 import AuthHeroScene from "./AuthHeroScene";
 import Login from "../pages/Login";
+import Register from "../pages/Register";
 
 const intelligenceStats = [
   { value: "2200+", label: "Stocks monitored", icon: BarChart3 },
@@ -17,7 +18,20 @@ const productFeatures = [
   { label: "News sentiment", icon: Newspaper }
 ];
 
-export default function FinPulseLoginExperience({ onForgot, onRegister }: { onForgot: () => void; onRegister: () => void }) {
+type FinPulseAuthMode = "login" | "register";
+
+export default function FinPulseLoginExperience({
+  mode = "login",
+  onForgot,
+  onRegister,
+  onLogin
+}: {
+  mode?: FinPulseAuthMode;
+  onForgot: () => void;
+  onRegister: () => void;
+  onLogin?: () => void;
+}) {
+  const isRegister = mode === "register";
   return (
     <main className="min-h-screen overflow-x-hidden bg-[#050b18] text-white lg:h-screen lg:overflow-hidden">
       <div className="grid min-h-screen lg:h-full lg:grid-cols-[minmax(0,58%)_minmax(400px,42%)]">
@@ -46,9 +60,7 @@ export default function FinPulseLoginExperience({ onForgot, onRegister }: { onFo
               <div className="mb-4 inline-flex items-center gap-2 rounded-lg border border-[#00c8ff]/25 bg-[#00c8ff]/8 px-3 py-2 font-mono text-[10px] uppercase tracking-[0.22em] text-[#00c8ff]">
                 <Sparkles size={13} aria-hidden="true" /> AI stock intelligence
               </div>
-              <h1 className="max-w-xl text-4xl font-bold leading-[1.08] tracking-[0.01em] xl:text-5xl">
-                Find Tomorrow&apos;s Winners Today
-              </h1>
+              <h1 className="max-w-xl text-4xl font-bold leading-[1.08] tracking-[0.01em] xl:text-5xl">Find Tomorrow&apos;s Winners Today</h1>
               <p className="mt-5 max-w-xl text-base leading-7 text-slate-300">
                 AI-powered intelligence for momentum discovery, risk analysis and portfolio decisions.
               </p>
@@ -117,13 +129,15 @@ export default function FinPulseLoginExperience({ onForgot, onRegister }: { onFo
               <div className="mb-6 flex items-start justify-between gap-4">
                 <div>
                   <p className="font-mono text-[10px] uppercase tracking-[0.2em] text-[#00e5a8]">Secure workspace</p>
-                  <h2 className="mt-2 text-2xl font-bold tracking-[0.01em]">Welcome back</h2>
-                  <p className="mt-2 text-sm leading-6 text-slate-400">Access your AI trading workspace.</p>
+                  <h2 className="mt-2 text-2xl font-bold tracking-[0.01em]">{isRegister ? "Create your account" : "Welcome back"}</h2>
+                  <p className="mt-2 text-sm leading-6 text-slate-400">
+                    {isRegister ? "Start with secure access to your AI trading workspace." : "Access your AI trading workspace."}
+                  </p>
                 </div>
                 <ShieldCheck size={22} className="mt-1 shrink-0 text-[#00c8ff]" aria-label="Secure access" />
               </div>
 
-              <Login onForgot={onForgot} onRegister={onRegister} />
+              {isRegister ? <Register onLogin={onLogin || onRegister} /> : <Login onForgot={onForgot} onRegister={onRegister} />}
             </div>
 
             <p className="mt-5 text-center font-mono text-[9px] uppercase tracking-[0.16em] text-slate-600">

@@ -25,6 +25,8 @@ interface PaperOrderModalProps {
 }
 
 const money = (value: number) => `Rs ${value.toLocaleString("en-IN", { maximumFractionDigits: 2 })}`;
+const CSRF_COOKIE = "finpulse_csrf";
+const LEGACY_CSRF_COOKIE = "stockyaari_csrf";
 
 function readCookie(name: string): string {
   return document.cookie
@@ -139,7 +141,7 @@ export default function PaperOrderModal({
         credentials: "same-origin",
         headers: {
           "Content-Type": "application/json",
-          "x-csrf-token": auth.csrfToken || readCookie("stockyaari_csrf")
+          "x-csrf-token": auth.csrfToken || readCookie(CSRF_COOKIE) || readCookie(LEGACY_CSRF_COOKIE)
         },
         body: JSON.stringify({
           symbol,

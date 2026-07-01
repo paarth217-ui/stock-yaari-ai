@@ -3,20 +3,15 @@ import {
   BarChart3,
   BellRing,
   BriefcaseBusiness,
-  Building2,
-  Database,
-  FileText,
   Heart,
   Home,
   ListPlus,
   Newspaper,
   PackagePlus,
   Settings,
-  ShieldCheck,
   Target,
   TrendingDown,
   TrendingUp,
-  UserPlus,
   Zap,
   type LucideIcon
 } from "lucide-react";
@@ -41,28 +36,20 @@ export const MAX_MOMENTUM_UNIVERSE = 300;
 export const PICKS_API_KEY = "YOUR_KEY_HERE";
 
 export type QuickActionKey =
-  | "user"
-  | "commodity"
   | "asset"
-  | "portfolio"
   | "watchlist"
   | "alert"
-  | "template"
-  | "source"
-  | "client"
-  | "role";
+  | "paperOrder"
+  | "compare"
+  | "portfolio";
 
 export const quickActions: Array<{ key: QuickActionKey; label: string; description: string; Icon: LucideIcon; permitted: boolean }> = [
-  { key: "user", label: "Add New User", description: "Create platform user", Icon: UserPlus, permitted: true },
-  { key: "commodity", label: "Add New Commodity", description: "Track commodity asset", Icon: PackagePlus, permitted: true },
-  { key: "asset", label: "Add New Stock / Asset", description: "Add symbol to universe", Icon: TrendingUp, permitted: true },
-  { key: "portfolio", label: "Add New Portfolio", description: "Create model portfolio", Icon: BriefcaseBusiness, permitted: true },
-  { key: "watchlist", label: "Add New Watchlist", description: "Create watchlist group", Icon: ListPlus, permitted: true },
-  { key: "alert", label: "Add New Alert Rule", description: "Trigger price or signal alert", Icon: BellRing, permitted: true },
-  { key: "template", label: "Add New Notification Template", description: "Reusable message template", Icon: FileText, permitted: true },
-  { key: "source", label: "Add New Data Source / API", description: "Connect feed placeholder", Icon: Database, permitted: true },
-  { key: "client", label: "Add New Client / Organisation", description: "Create client entity", Icon: Building2, permitted: true },
-  { key: "role", label: "Add New Role / Permission", description: "Permission profile", Icon: ShieldCheck, permitted: true }
+  { key: "asset", label: "Track Stock", description: "Add symbol to your watch workflow", Icon: TrendingUp, permitted: true },
+  { key: "watchlist", label: "Create Watchlist", description: "Group symbols for faster scanning", Icon: ListPlus, permitted: true },
+  { key: "alert", label: "Create Alert", description: "Set a price or signal reminder", Icon: BellRing, permitted: true },
+  { key: "paperOrder", label: "Paper Order", description: "Open the paper trading workspace", Icon: Zap, permitted: true },
+  { key: "compare", label: "Compare Stocks", description: "Ask AI to compare ticker strength", Icon: PackagePlus, permitted: true },
+  { key: "portfolio", label: "Open Portfolio", description: "Review cash, holdings and risk", Icon: BriefcaseBusiness, permitted: true }
 ];
 
 export function buildChatPrompt(

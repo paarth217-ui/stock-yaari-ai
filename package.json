@@ -9,7 +9,8 @@
     "start": "node dist/server.cjs",
     "clean": "node -e \"require('fs').rmSync('dist',{recursive:true,force:true}); require('fs').rmSync('server.js',{force:true})\"",
     "lint": "tsc --noEmit",
-    "db:setup:dynamodb": "tsx scripts/setup-dynamodb.ts"
+    "db:setup:dynamodb": "tsx scripts/setup-dynamodb.ts",
+    "auth:reset-recreate": "tsx scripts/reset-auth-for-recreate.ts"
   },
   "dependencies": {
     "@aws-sdk/client-dynamodb": "^3.1075.0",

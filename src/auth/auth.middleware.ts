@@ -4,6 +4,11 @@ import { isDynamoUnavailable } from "../db/dynamo";
 import { getUserById } from "./auth.service";
 import { verifyAccessToken } from "./jwt";
 
+const ACCESS_COOKIE = "finpulse_access";
+const CSRF_COOKIE = "finpulse_csrf";
+const LEGACY_ACCESS_COOKIE = "stockyaari_access";
+const LEGACY_CSRF_COOKIE = "stockyaari_csrf";
+
 export function requestMeta(req: Request) {
   return {
     ipAddress: req.ip,
@@ -14,7 +19,7 @@ export function requestMeta(req: Request) {
 export async function requireAuth(req: Request, res: Response, next: NextFunction) {
   try {
     const bearer = req.header("authorization")?.replace(/^Bearer\s+/i, "");
-    const token = req.cookies?.stockyaari_access || bearer;
+    const token = req.cookies?.[ACCESS_COOKIE] || req.cookies?.[LEGACY_ACCESS_COOKIE] || bearer;
     if (!token) return res.status(401).json({ error: "Authentication required" });
 
     const payload = verifyAccessToken(token);
@@ -40,7 +45,7 @@ export function requireRole(...roles: AuthRole[]) {
 
 export function requireCsrf(req: Request, res: Response, next: NextFunction) {
   if (["GET", "HEAD", "OPTIONS"].includes(req.method)) return next();
-  const csrfCookie = req.cookies?.stockyaari_csrf;
+  const csrfCookie = req.cookies?.[CSRF_COOKIE] || req.cookies?.[LEGACY_CSRF_COOKIE];
   const csrfHeader = req.header("x-csrf-token");
   if (!csrfCookie || !csrfHeader || csrfCookie !== csrfHeader) {
     return res.status(403).json({ error: "CSRF validation failed" });

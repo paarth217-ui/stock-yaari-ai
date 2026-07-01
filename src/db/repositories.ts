@@ -24,7 +24,10 @@ export type UserItem = {
   role: AuthRole;
   isVerified: boolean;
   createdAt: string;
+  updatedAt?: string;
   lastLoginAt?: string;
+  allowAccountRecreate?: boolean;
+  authResetAt?: string;
 };
 
 export type TokenType = "REFRESH" | "EMAIL_VERIFY" | "PASSWORD_RESET";
@@ -177,6 +180,39 @@ export async function updateUserPassword(userId: string, passwordHash: string) {
     UpdateExpression: "SET passwordHash = :hash",
     ExpressionAttributeValues: { ":hash": passwordHash }
   }));
+}
+
+export async function markUserForAccountRecreate(userId: string) {
+  const now = nowIso();
+  const result = await dynamo.send(new UpdateCommand({
+    TableName: dynamoTables.users,
+    Key: { userId },
+    UpdateExpression: "SET allowAccountRecreate = :allow, authResetAt = :now, isVerified = :verified, updatedAt = :now",
+    ExpressionAttributeValues: {
+      ":allow": true,
+      ":now": now,
+      ":verified": true
+    },
+    ReturnValues: "ALL_NEW"
+  }));
+  return result.Attributes as UserItem;
+}
+
+export async function completeUserAccountRecreate(userId: string, fullName: string, passwordHash: string) {
+  const now = nowIso();
+  const result = await dynamo.send(new UpdateCommand({
+    TableName: dynamoTables.users,
+    Key: { userId },
+    UpdateExpression: "SET fullName = :fullName, passwordHash = :hash, isVerified = :verified, updatedAt = :now REMOVE allowAccountRecreate, authResetAt",
+    ExpressionAttributeValues: {
+      ":fullName": fullName,
+      ":hash": passwordHash,
+      ":verified": true,
+      ":now": now
+    },
+    ReturnValues: "ALL_NEW"
+  }));
+  return result.Attributes as UserItem;
 }
 
 export async function putAuthToken(item: AuthTokenItem) {

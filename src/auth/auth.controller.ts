@@ -13,6 +13,13 @@ import {
 } from "./auth.service";
 import { requestMeta } from "./auth.middleware";
 
+const ACCESS_COOKIE = "finpulse_access";
+const REFRESH_COOKIE = "finpulse_refresh";
+const CSRF_COOKIE = "finpulse_csrf";
+const LEGACY_ACCESS_COOKIE = "stockyaari_access";
+const LEGACY_REFRESH_COOKIE = "stockyaari_refresh";
+const LEGACY_CSRF_COOKIE = "stockyaari_csrf";
+
 const registerSchema = z.object({
   fullName: z.string().trim().min(2).max(120),
   email: z.string().trim().email().max(254),
@@ -52,9 +59,9 @@ function authCookieOptions(maxAgeMs?: number) {
 
 function setAuthCookies(res: Response, accessToken: string, refreshToken: string, rememberMe = false) {
   const csrfToken = crypto.randomBytes(24).toString("base64url");
-  res.cookie("stockyaari_access", accessToken, authCookieOptions(15 * 60 * 1000));
-  res.cookie("stockyaari_refresh", refreshToken, authCookieOptions(rememberMe ? 30 * 24 * 60 * 60 * 1000 : 24 * 60 * 60 * 1000));
-  res.cookie("stockyaari_csrf", csrfToken, {
+  res.cookie(ACCESS_COOKIE, accessToken, authCookieOptions(15 * 60 * 1000));
+  res.cookie(REFRESH_COOKIE, refreshToken, authCookieOptions(rememberMe ? 30 * 24 * 60 * 60 * 1000 : 24 * 60 * 60 * 1000));
+  res.cookie(CSRF_COOKIE, csrfToken, {
     httpOnly: false,
     secure: process.env.NODE_ENV === "production",
     sameSite: "strict",
@@ -65,9 +72,9 @@ function setAuthCookies(res: Response, accessToken: string, refreshToken: string
 }
 
 function clearAuthCookies(res: Response) {
-  res.clearCookie("stockyaari_access", { path: "/" });
-  res.clearCookie("stockyaari_refresh", { path: "/" });
-  res.clearCookie("stockyaari_csrf", { path: "/" });
+  [ACCESS_COOKIE, REFRESH_COOKIE, CSRF_COOKIE, LEGACY_ACCESS_COOKIE, LEGACY_REFRESH_COOKIE, LEGACY_CSRF_COOKIE].forEach(cookieName => {
+    res.clearCookie(cookieName, { path: "/" });
+  });
 }
 
 function sendError(res: Response, error: unknown, status = 400) {
@@ -130,7 +137,7 @@ export async function loginController(req: Request, res: Response) {
 
 export async function refreshController(req: Request, res: Response) {
   try {
-    const refreshToken = req.cookies?.stockyaari_refresh;
+    const refreshToken = req.cookies?.[REFRESH_COOKIE] || req.cookies?.[LEGACY_REFRESH_COOKIE];
     if (!refreshToken) return res.status(401).json({ error: "Refresh token missing" });
     const session = await refreshSession(refreshToken, requestMeta(req));
     const csrfToken = setAuthCookies(res, session.accessToken, session.refreshToken, true);
@@ -143,7 +150,7 @@ export async function refreshController(req: Request, res: Response) {
 
 export async function logoutController(req: Request, res: Response) {
   try {
-    await logoutSession(req.cookies?.stockyaari_refresh, req.user?.id, requestMeta(req));
+    await logoutSession(req.cookies?.[REFRESH_COOKIE] || req.cookies?.[LEGACY_REFRESH_COOKIE], req.user?.id, requestMeta(req));
     clearAuthCookies(res);
     return res.json({ ok: true });
   } catch (error) {

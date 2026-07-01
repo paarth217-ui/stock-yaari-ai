@@ -2061,8 +2061,6 @@ export default function PremiumStockIntelligence({
   const [plusMenuOpen, setPlusMenuOpen] = useState(false);
   const [userMenuOpen, setUserMenuOpen] = useState(false);
   const [quickActionSearch, setQuickActionSearch] = useState("");
-  const [activeQuickAction, setActiveQuickAction] = useState<typeof quickActions[number] | null>(null);
-  const [quickActionName, setQuickActionName] = useState("");
   const [quickActionSuccess, setQuickActionSuccess] = useState<string | null>(null);
 
   const markNotificationsRead = (ids: string[]) => {
@@ -2669,26 +2667,6 @@ export default function PremiumStockIntelligence({
     setSettingsMessage("Trading preferences saved.");
   };
 
-  const updatePasswordSettings = (event: FormEvent) => {
-    event.preventDefault();
-    if (passwordForm.newPassword.length < 10) {
-      setPasswordMessage("New password must be at least 10 characters.");
-      return;
-    }
-    if (passwordForm.newPassword !== passwordForm.confirmPassword) {
-      setPasswordMessage("New passwords do not match.");
-      return;
-    }
-    setPasswordForm({ currentPassword: "", newPassword: "", confirmPassword: "" });
-    setPasswordMessage("Password form validated. Backend update endpoint is not connected yet.");
-  };
-
-  const confirmDeleteAccount = () => {
-    if (window.confirm("Delete this account? This action needs the account deletion endpoint before it can be completed.")) {
-      setSettingsMessage("Account deletion endpoint is not available yet.");
-    }
-  };
-
   const openStockDetail = async (ticker: string) => {
     const normalizedTicker = toNseTicker(ticker);
     setDetailReturnSection(activeSection === "stockDetail" ? detailReturnSection : activeSection);
@@ -2809,6 +2787,34 @@ export default function PremiumStockIntelligence({
   const handleChatSubmit = (event: FormEvent) => {
     event.preventDefault();
     submitChatQuestion(chatInput);
+  };
+
+  const runQuickAction = (action: typeof quickActions[number]) => {
+    setPlusMenuOpen(false);
+    if (action.key === "asset" || action.key === "watchlist") {
+      navigate("watchlist");
+      setQuickActionSuccess(action.key === "asset" ? "Watchlist opened. Add the ticker you want to track." : "Watchlist workspace opened.");
+      return;
+    }
+    if (action.key === "alert") {
+      navigate("notifications");
+      setQuickActionSuccess("Alerts and notification settings opened.");
+      return;
+    }
+    if (action.key === "paperOrder") {
+      navigate("paperTrading");
+      setQuickActionSuccess("Paper trading workspace opened.");
+      return;
+    }
+    if (action.key === "compare") {
+      setChatOpen(true);
+      setQuickActionSuccess("AI comparison assistant opened.");
+      return;
+    }
+    if (action.key === "portfolio") {
+      navigate("portfolio");
+      setQuickActionSuccess("Portfolio workspace opened.");
+    }
   };
 
   return (
@@ -3016,14 +3022,11 @@ export default function PremiumStockIntelligence({
                     </label>
                     <button type="submit" className="rounded-2xl bg-[#00FFD1] px-4 py-3 text-sm font-black text-black">Save Profile</button>
                   </form>
-                  <form onSubmit={updatePasswordSettings} className="space-y-4 rounded-3xl border border-white/10 bg-[#081322] p-4">
-                    <p className="text-sm font-black text-white">Change password</p>
-                    {passwordMessage && <p className="rounded-xl border border-[#00B7FF]/20 bg-[#00B7FF]/10 px-3 py-2 text-xs font-bold text-[#BFEFFF]">{passwordMessage}</p>}
-                    <input type="password" value={passwordForm.currentPassword} onChange={event => setPasswordForm(prev => ({ ...prev, currentPassword: event.target.value }))} placeholder="Current password" className="w-full rounded-2xl border border-white/10 bg-black/20 px-4 py-3 text-sm text-white outline-none focus:border-[#00FFD1]/50" />
-                    <input type="password" value={passwordForm.newPassword} onChange={event => setPasswordForm(prev => ({ ...prev, newPassword: event.target.value }))} placeholder="New password" className="w-full rounded-2xl border border-white/10 bg-black/20 px-4 py-3 text-sm text-white outline-none focus:border-[#00FFD1]/50" />
-                    <input type="password" value={passwordForm.confirmPassword} onChange={event => setPasswordForm(prev => ({ ...prev, confirmPassword: event.target.value }))} placeholder="Confirm new password" className="w-full rounded-2xl border border-white/10 bg-black/20 px-4 py-3 text-sm text-white outline-none focus:border-[#00FFD1]/50" />
-                    <button type="submit" className="rounded-2xl border border-[#00FFD1]/40 px-4 py-3 text-sm font-black text-[#00FFD1] hover:bg-[#00FFD1]/10">Update Password</button>
-                  </form>
+                  <div className="space-y-4 rounded-3xl border border-white/10 bg-[#081322] p-4">
+                    <p className="text-sm font-black text-white">Password recovery</p>
+                    <p className="text-sm leading-6 text-slate-400">Password changes are handled through the verified reset flow so account recovery stays consistent across devices.</p>
+                    <button type="button" onClick={() => void auth.logout()} className="rounded-2xl border border-[#00FFD1]/40 px-4 py-3 text-sm font-black text-[#00FFD1] hover:bg-[#00FFD1]/10">Logout and reset password</button>
+                  </div>
                 </div>
               </div>
 
@@ -3078,10 +3081,11 @@ export default function PremiumStockIntelligence({
               </form>
 
               <div className="rounded-[28px] border border-red-500/30 bg-red-950/10 p-5">
-                <h3 className="text-lg font-black text-red-300">Danger Zone</h3>
+                <h3 className="text-lg font-black text-red-300">Session Controls</h3>
+                <p className="mt-1 text-sm text-slate-400">High-impact account actions stay explicit. Account deletion is hidden until the backend deletion workflow is available.</p>
                 <div className="mt-4 flex flex-col gap-3 sm:flex-row">
                   <button type="button" onClick={() => void auth.logoutAllDevices()} className="rounded-2xl border border-red-400/40 px-4 py-3 text-sm font-black text-red-300 hover:bg-red-500/10">Logout All Sessions</button>
-                  <button type="button" onClick={confirmDeleteAccount} className="rounded-2xl bg-red-500 px-4 py-3 text-sm font-black text-white hover:bg-red-400">Delete Account</button>
+                  <button type="button" disabled className="cursor-not-allowed rounded-2xl border border-white/10 bg-white/[0.03] px-4 py-3 text-sm font-black text-slate-500">Delete Account Unavailable</button>
                 </div>
               </div>
             </section>
@@ -4711,11 +4715,7 @@ export default function PremiumStockIntelligence({
             {permittedQuickActions.map(action => (
               <button
                 key={action.key}
-                onClick={() => {
-                  setActiveQuickAction(action);
-                  setQuickActionName("");
-                  setPlusMenuOpen(false);
-                }}
+                onClick={() => runQuickAction(action)}
                 className="flex w-full items-center gap-3 rounded-xl p-2.5 text-left transition hover:bg-white/[0.06]"
               >
                 <span className="grid h-9 w-9 place-items-center rounded-xl bg-[#00B7FF]/10 text-[#00B7FF]"><action.Icon size={16} /></span>
@@ -4727,31 +4727,6 @@ export default function PremiumStockIntelligence({
             ))}
           </div>
           {permittedQuickActions.length === 0 && <p className="rounded-xl border border-dashed border-white/10 p-4 text-xs text-slate-500">No permitted actions match this search.</p>}
-        </div>
-      )}
-
-      {activeQuickAction && (
-        <div className="fixed inset-0 z-[126] grid place-items-center bg-black/70 p-4 backdrop-blur-sm" role="dialog" aria-modal="true" aria-label="Quick add form">
-          <div className="w-full max-w-md rounded-2xl border border-white/10 bg-[#081524] p-5 shadow-[0_30px_100px_rgba(0,0,0,.7)]">
-            <div className="flex items-start justify-between gap-4 border-b border-white/10 pb-4">
-              <div>
-                <p className="text-[10px] font-black uppercase tracking-[0.22em] text-[#00B7FF]">Quick Form</p>
-                <h3 className="mt-1 text-xl font-black text-white">{activeQuickAction.label}</h3>
-                <p className="mt-1 text-xs text-slate-400">Admin-controlled mandatory fields placeholder.</p>
-              </div>
-              <button onClick={() => setActiveQuickAction(null)} className="rounded-lg border border-white/10 p-2 text-slate-400"><X size={16} /></button>
-            </div>
-            <label className="mt-4 block text-xs font-bold text-slate-300">Name / Symbol / Identifier
-              <input value={quickActionName} onChange={event => setQuickActionName(event.target.value)} className="mt-2 w-full rounded-xl border border-white/10 bg-black/20 px-3 py-3 text-white outline-none focus:border-[#00B7FF]/50" placeholder="Enter required value..." />
-            </label>
-            <div className="mt-4 rounded-xl border border-amber-400/20 bg-amber-400/10 p-3 text-xs text-amber-100">Draft save is available for incomplete records. Backend persistence can be connected per module.</div>
-            <div className="mt-5 grid grid-cols-3 gap-2">
-              <button onClick={() => setActiveQuickAction(null)} className="rounded-xl border border-white/10 py-3 text-xs font-bold text-slate-300">Cancel</button>
-              <button onClick={() => { setQuickActionSuccess(`Draft saved for ${activeQuickAction.label}`); setActiveQuickAction(null); }} className="rounded-xl border border-[#00B7FF]/30 py-3 text-xs font-bold text-[#00B7FF]">Save Draft</button>
-              <button onClick={() => { setQuickActionSuccess(`${activeQuickAction.label} saved${quickActionName ? `: ${quickActionName}` : ""}`); setActiveQuickAction(null); setQuickActionName(""); }} className="rounded-xl bg-[#00B7FF] py-3 text-xs font-black text-black">Save</button>
-            </div>
-            <button onClick={() => { setQuickActionSuccess(`${activeQuickAction.label} saved. Add another.`); setQuickActionName(""); }} className="mt-2 w-full rounded-xl border border-emerald-400/30 py-3 text-xs font-bold text-emerald-300">Save & Add Another</button>
-          </div>
         </div>
       )}
 

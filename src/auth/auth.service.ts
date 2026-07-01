@@ -2,6 +2,7 @@ import bcrypt from "bcryptjs";
 import crypto from "node:crypto";
 import type { AuthUser, ClientRequestMeta } from "../types/auth";
 import {
+  completeUserAccountRecreate,
   consumeAuthToken,
   createUserWithPortfolio,
   getAuthToken,
@@ -84,6 +85,18 @@ function shouldAutoVerifyDevUser() {
 export async function registerUser(input: { fullName: string; email: string; password: string }, meta: ClientRequestMeta) {
   const email = input.email.trim().toLowerCase();
   const existing = await getUserByEmail(email);
+  if (existing?.allowAccountRecreate) {
+    const user = await completeUserAccountRecreate(
+      existing.userId,
+      input.fullName.trim(),
+      await bcrypt.hash(input.password, BCRYPT_ROUNDS)
+    );
+    await revokeUserTokens(existing.userId);
+    return {
+      user: toAuthUser(user),
+      verificationToken: undefined
+    };
+  }
   if (existing) throw new Error("Email is already registered");
 
   const userId = crypto.randomUUID();
