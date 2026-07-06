@@ -3514,11 +3514,8 @@ const momentumStocksHandler = async (req, res) => {
 
     const discoveryCacheKey = userUniverse.sort().join("|") || "default";
     const scannerCacheKey = `momentum:v2:${discoveryCacheKey}`;
-    const forceRefresh = String(req.query.force || "").toLowerCase() === "true";
     const marketSession = getMarketSession();
-    const cachedScannerResult = forceRefresh
-      ? null
-      : readCache(scannerResultCache, scannerCacheKey, SCANNER_RESULT_CACHE_TTL_MS);
+    const cachedScannerResult = readCache(scannerResultCache, scannerCacheKey, SCANNER_RESULT_CACHE_TTL_MS);
 
     if (cachedScannerResult) {
       const cachedScanId = cachedScannerResult.scanId || `scan-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
@@ -3543,7 +3540,7 @@ const momentumStocksHandler = async (req, res) => {
     }
 
     const activeSnapshot = currentActiveScannerSnapshots.get(scannerCacheKey);
-    if (!marketSession.isOpen && activeSnapshot && !forceRefresh) {
+    if (!marketSession.isOpen && activeSnapshot) {
       const frozenScanId = activeSnapshot.scanId || `scan-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
       queueCatalystsForScan(frozenScanId, activeSnapshot.results || []);
       res.json({
@@ -3576,7 +3573,7 @@ const momentumStocksHandler = async (req, res) => {
       console.warn("Scanner in-flight promise rejected without crashing server:", (error as Error).message || error);
     });
 
-    let discoveryPackage = forceRefresh ? null : readCache(discoveryCache, discoveryCacheKey, DISCOVERY_CACHE_TTL_MS);
+    let discoveryPackage = readCache(discoveryCache, discoveryCacheKey, DISCOVERY_CACHE_TTL_MS);
 
     if (!discoveryPackage) {
       let nseUniverse: string[] = [];
