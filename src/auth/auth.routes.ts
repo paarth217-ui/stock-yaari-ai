@@ -15,6 +15,14 @@ import { requireAuth, requireCsrf } from "./auth.middleware";
 
 const authRouter = Router();
 
+const registerLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 5,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: "Too many registration attempts. Please try again later." }
+});
+
 const loginLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
   limit: 8,
@@ -31,7 +39,7 @@ const resetLimiter = rateLimit({
   message: { error: "Too many password reset attempts. Please try again later." }
 });
 
-authRouter.post("/register", registerController);
+authRouter.post("/register", registerLimiter, registerController);
 authRouter.post("/verify-email", verifyEmailController);
 authRouter.post("/login", loginLimiter, loginController);
 authRouter.post("/refresh", refreshController);

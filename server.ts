@@ -6,7 +6,9 @@ import { GoogleGenAI, Type } from "@google/genai";
 import dotenv from "dotenv";
 import cookieParser from "cookie-parser";
 import helmet from "helmet";
+import rateLimit from "express-rate-limit";
 import authRouter from "./src/auth/auth.routes";
+import { requireAuth } from "./src/auth/auth.middleware";
 import adminRouter from "./src/admin/admin.routes";
 import portfolioRouter from "./src/portfolio/portfolio.routes";
 import transactionsRouter from "./src/transactions/transactions.routes";
@@ -48,6 +50,8 @@ const SCANNER_RESULT_CACHE_TTL_MS = 45 * 1000;
 const NSE_UNIVERSE_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
 const EXPENSIVE_API_CONCURRENCY = 5;
 const LIGHTWEIGHT_API_CONCURRENCY = 10;
+const MAX_STOCKS_QUERY_TICKERS = 25;
+const MAX_ANALYZE_TICKER_LENGTH = 32;
 const CATALYST_BACKGROUND_CONCURRENCY = 3;
 const NEWS_CACHE_TTL_MS = 30 * 60 * 1000;
 const CATALYST_CACHE_TTL_MS = 45 * 60 * 1000;
@@ -2520,10 +2524,31 @@ app.get("/api/stock/:ticker", async (req, res) => {
 });
 const stocksHandler = async (req, res) => {
   try {
-    const rawTickers = req.query.tickers as string;
+    const rawTickers = req.query.tickers;
     let list: string[] = [];
     if (rawTickers) {
-      list = rawTickers.split(",").map(t => normalizeTicker(t));
+      if (typeof rawTickers !== "string") {
+        return res.status(400).json({ error: "Invalid ticker format" });
+      }
+
+      list = Array.from(new Set(
+        rawTickers
+          .split(",")
+          .map(ticker => ticker.trim())
+          .filter(Boolean)
+          .map(ticker => normalizeTicker(ticker))
+      ));
+
+      if (list.length > MAX_STOCKS_QUERY_TICKERS) {
+        return res.status(400).json({
+          error: "Too many tickers requested",
+          limit: MAX_STOCKS_QUERY_TICKERS
+        });
+      }
+
+      if (list.some(ticker => !/^(?:\^[A-Z0-9.-]+|[A-Z0-9&.-]+)$/.test(ticker) || ticker.length > 32)) {
+        return res.status(400).json({ error: "Invalid ticker format" });
+      }
     } else {
       list = ["HINDCOPPER.NS", "STLTECH.NS", "ADANIENT.NS", "RELIANCE.NS", "TCS.NS"];
     }
@@ -5134,13 +5159,32 @@ app.post("/api/scanner-predictions/evaluate", async (_req, res) => {
   }
 });
 
+const analyzeLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 5,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: "Too many analysis requests. Please try again later." }
+});
+
 // 3. POST /api/analyze
 // Takes calculated stock details and calls Gemini AI to get deep strategist predictions
-app.post("/api/analyze", async (req, res) => {
-  const { ticker, currentPrice, sector } = req.body;
+app.post("/api/analyze", analyzeLimiter, requireAuth, async (req, res) => {
+  const tickerInput = req.body?.ticker;
+  const { currentPrice, sector } = req.body || {};
 
-  if (!ticker) {
+  if (typeof tickerInput !== "string" || !tickerInput.trim()) {
     return res.status(400).json({ error: "Ticker parameter is required" });
+  }
+
+  const trimmedTicker = tickerInput.trim();
+  if (trimmedTicker.length > MAX_ANALYZE_TICKER_LENGTH) {
+    return res.status(400).json({ error: "Invalid ticker format" });
+  }
+
+  const ticker = normalizeTicker(trimmedTicker);
+  if (!/^(?:\^[A-Z0-9.-]+|[A-Z0-9&.-]+)$/.test(ticker) || ticker.length > MAX_ANALYZE_TICKER_LENGTH) {
+    return res.status(400).json({ error: "Invalid ticker format" });
   }
 
   try {
