@@ -4737,10 +4737,6 @@ export default function PremiumStockIntelligence({
         </div>
       )}
 
-      <button onClick={() => setPlusMenuOpen(open => !open)} className="fixed bottom-40 right-5 z-50 grid h-14 w-14 place-items-center rounded-full bg-emerald-400 text-black shadow-[0_0_40px_rgba(52,211,153,.35)] lg:bottom-28" title="Universal add">
-        <Plus size={24} />
-      </button>
-
       <button onClick={() => setChatOpen(true)} className="fixed bottom-20 right-5 z-50 grid h-16 w-16 place-items-center rounded-full bg-[#00B7FF] text-black shadow-[0_0_40px_rgba(0,183,255,.35)] lg:bottom-6">
         <MessageCircle size={26} />
       </button>
