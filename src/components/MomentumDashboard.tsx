@@ -21,6 +21,7 @@ interface ScannedStock {
   isBollingerSqueeze: boolean;
   isATRExpanding: boolean;
   breakoutProbability: number;
+  setupProbabilityScore?: number;
   dailyUptrend: boolean;
   weeklyUptrend: boolean;
   monthlyUptrend: boolean;
@@ -29,7 +30,8 @@ interface ScannedStock {
   persistenceScore: number;
   isSmartMoneyMover: boolean;
   sectorStrengthToday: number;
-  sectorStrengthWeekly: number;
+  sectorStrengthWeekly: number | null;
+  sectorStrengthWeeklyLabel?: string;
   sectorRelativeStrengthVsNifty: string;
   combinedRankScore: number;
   rsi: number;
@@ -56,9 +58,11 @@ interface ScannedStock {
   rs6M?: number;
 
   // New Engineered Technical Elements
-  adx?: { adx: number; plusDI: number; minusDI: number; status: string };
+  adx?: { adx: number | null; plusDI: number | null; minusDI: number | null; status: string; insufficientData?: boolean };
   atr?: number;
   atrPercent?: number;
+  atrEstimated?: boolean;
+  atrSource?: string;
   atrContraction?: boolean;
   vcpStage?: string;
   vcpScore?: number;
@@ -77,9 +81,11 @@ interface Top5Highlight {
   name: string;
   rank: number;
   probabilityUpside: number;
+  setupProbabilityScore?: number;
   expectedGainToday: number;
   expectedGainThisWeek: number;
   confidenceScore: number;
+  setupQualityScore?: number;
 }
 
 interface SectorRotationItem {
@@ -358,7 +364,7 @@ export default function MomentumDashboard({
                           </div>
                           <h4 className="text-xs font-black uppercase text-white mt-1">
                             {data.marketRegime.status === "Risk-On" 
-                              ? "⚠️ Symmetrical Breakout Probability High" 
+                              ? "⚠️ Breakout Setup Conditions Favorable"
                               : "🛡️ Volatility Containment Mode Engaged"}
                           </h4>
                           <p className="text-[10px] text-[#A3B3D2] leading-relaxed mt-0.5">
@@ -425,15 +431,15 @@ export default function MomentumDashboard({
 
                           <div className="grid grid-cols-2 gap-2.5 py-2 border-y border-[#1B222E]">
                             <div>
-                              <span className="text-[8px] text-[#8492AF] block uppercase font-mono">Upside Prob.</span>
+                              <span className="text-[8px] text-[#8492AF] block uppercase font-mono">Setup Score</span>
                               <span className="text-xs font-mono font-black text-hd-green">
-                                {top.probabilityUpside}%
+                                {top.setupProbabilityScore ?? top.probabilityUpside}/100
                               </span>
                             </div>
                             <div>
-                              <span className="text-[8px] text-[#8492AF] block uppercase font-mono">Conf. Score</span>
+                              <span className="text-[8px] text-[#8492AF] block uppercase font-mono">Setup Quality</span>
                               <span className="text-xs font-mono font-black text-[#00D4FF]">
-                                {top.confidenceScore}/100
+                                {top.setupQualityScore ?? top.confidenceScore}/100
                               </span>
                             </div>
                           </div>
@@ -550,7 +556,7 @@ export default function MomentumDashboard({
                                   <th className="py-3 px-3 text-right">Price</th>
                                   <th className="py-3 px-2 text-right">Day Chg</th>
                                   <th className="py-3 px-2 text-center">RVOL Ratio</th>
-                                  <th className="py-3 px-2 text-center">Breakout Probability</th>
+                                  <th className="py-3 px-2 text-center">Setup Probability Score</th>
                                   <th className="py-3 px-3 text-center">Accum Proxy %</th>
                                   <th className="py-3 px-2 text-center">Diagnostics</th>
                                   <th className="py-3 px-2 text-right">Intraday %</th>
@@ -652,17 +658,17 @@ export default function MomentumDashboard({
                                             </div>
                                           </td>
 
-                                          {/* Early Breakout probability index */}
+                                          {/* Heuristic setup score; not a calibrated probability. */}
                                           <td className="py-3 px-2 text-center">
                                             <div className="w-[105px] mx-auto space-y-1">
                                               <div className="flex justify-between items-center text-[8.5px] font-black">
-                                                <span className="text-[#8492AF]">PROBABILITY</span>
-                                                <span className="text-hd-green">{stock.breakoutProbability}%</span>
+                                                <span className="text-[#8492AF]">SETUP SCORE</span>
+                                                <span className="text-hd-green">{stock.setupProbabilityScore ?? stock.breakoutProbability}/100</span>
                                               </div>
                                               <div className="w-full bg-[#1C222E] h-1.5 rounded-full overflow-hidden border border-[#2D3546]">
                                                 <div 
                                                   className="bg-gradient-to-r from-hd-orange to-hd-green h-full rounded-full transition-all duration-500"
-                                                  style={{ width: `${stock.breakoutProbability}%` }}
+                                                  style={{ width: `${stock.setupProbabilityScore ?? stock.breakoutProbability}%` }}
                                                 />
                                               </div>
                                             </div>
@@ -754,27 +760,27 @@ export default function MomentumDashboard({
                                                       <Activity size={12} className="text-hd-orange" />
                                                       1. Trend Strength (ADX)
                                                     </h5>
-                                                    {stock.adx && stock.adx.adx > 35 && (
+                                                    {stock.adx?.adx !== null && stock.adx?.adx !== undefined && stock.adx.adx > 35 && (
                                                       <span className="text-[7.5px] bg-hd-orange/15 text-hd-orange px-1 rounded font-black font-mono">INSTITUTIONAL</span>
                                                     )}
                                                   </div>
                                                   <div className="space-y-1.5 text-[9.5px] font-mono leading-relaxed">
                                                     <div className="flex justify-between items-center bg-[#0B0F16] p-1.5 rounded">
                                                       <span className="text-[#8492AF]">ADX (14) Value:</span>
-                                                      <span className={`font-black ${stock.adx && stock.adx.adx >= 25 ? "text-hd-green" : "text-amber-400"}`}>
-                                                        {stock.adx ? stock.adx.adx : "24.20"}
+                                                      <span className={`font-black ${stock.adx?.adx !== null && stock.adx?.adx !== undefined && stock.adx.adx >= 25 ? "text-hd-green" : "text-amber-400"}`}>
+                                                        {stock.adx?.adx ?? "--"}
                                                       </span>
                                                     </div>
                                                     <div className="flex justify-between items-center bg-[#0B0F16] p-1.5 rounded">
                                                       <span className="text-[#8492AF]">Plus DM (+DI):</span>
-                                                      <span className="text-hd-green font-bold">{stock.adx ? stock.adx.plusDI : "28.50"}</span>
+                                                      <span className="text-hd-green font-bold">{stock.adx?.plusDI ?? "--"}</span>
                                                     </div>
                                                     <div className="flex justify-between items-center bg-[#0B0F16] p-1.5 rounded">
                                                       <span className="text-[#8492AF]">Minus DM (-DI):</span>
-                                                      <span className="text-rose-400 font-bold">{stock.adx ? stock.adx.minusDI : "14.10"}</span>
+                                                      <span className="text-rose-400 font-bold">{stock.adx?.minusDI ?? "--"}</span>
                                                     </div>
                                                     <div className="flex justify-between items-center bg-hd-orange/10 border border-hd-orange/25 p-1.5 rounded text-[8.5px] text-hd-orange font-black text-center justify-center uppercase">
-                                                      {stock.adx ? stock.adx.status : "Strong Bullish Trend"}
+                                                      {stock.adx?.status ?? "Insufficient Data"}
                                                     </div>
                                                   </div>
                                                 </div>
@@ -792,12 +798,12 @@ export default function MomentumDashboard({
                                                   </div>
                                                   <div className="space-y-1.5 text-[9.5px] font-mono leading-relaxed">
                                                     <div className="flex justify-between items-center bg-[#0B0F16] p-1.5 rounded">
-                                                      <span className="text-[#8492AF]">ATR (14) Value:</span>
-                                                      <span className="text-white font-bold">{stock.currency === "USD" ? "$" : "₹"}{stock.atr ?? (stock.currentPrice * 0.035).toFixed(2)}</span>
+                                                      <span className="text-[#8492AF]">{stock.atrEstimated ? "Estimated ATR proxy:" : "ATR (14) Value:"}</span>
+                                                      <span className="text-white font-bold">{stock.atr === undefined ? "--" : `${stock.currency === "USD" ? "$" : "₹"}${stock.atr}`}</span>
                                                     </div>
                                                     <div className="flex justify-between items-center bg-[#0B0F16] p-1.5 rounded">
-                                                      <span className="text-[#8492AF]">ATR % / Volatility:</span>
-                                                      <span className="text-amber-400 font-bold">{stock.atrPercent ?? "3.45"}%</span>
+                                                      <span className="text-[#8492AF]">{stock.atrEstimated ? "Estimated volatility:" : "ATR % / Volatility:"}</span>
+                                                      <span className="text-amber-400 font-bold">{stock.atrPercent === undefined ? "--" : `${stock.atrPercent}%`}</span>
                                                     </div>
                                                     <div className="flex justify-between items-center bg-[#0B0F16] p-1.5 rounded">
                                                       <span className="text-[#8492AF]">ATR Contraction:</span>
@@ -943,7 +949,7 @@ export default function MomentumDashboard({
                                 ))}
                               </div>
                             </div>
-                            <span className="text-[7.5px] font-mono text-[#8492AF] uppercase text-center block">Based on RS (30%), Vol (25%), Breakout (20%)</span>
+                            <span className="text-[7.5px] font-mono text-[#8492AF] uppercase text-center block">Base score: RS 30%, Vol 25%, Breakout 20%, Trend 15%, Regime 10%</span>
                           </div>
 
                           {/* Column 2: Volume Explosion */}
@@ -1321,7 +1327,7 @@ export default function MomentumDashboard({
                             🛡️ Real-Time Screening Exclusions Audit
                           </h4>
                           <p className="text-[10px] text-[#A3B3D2] leading-relaxed mt-1 font-mono">
-                            A high-probability quant breakout engine must be extremely strict to prevent false positives and shield your capital from high-risk traps. From our dynamic 350+ stock candidate universe, we set rigid, institutional filters. Here is the real-time breakdown of stocks that were scanned but did not pass our strict checks:
+                            A strict quant breakout scanner must reduce false positives and flag high-risk traps. From the dynamic stock candidate universe, these are the real-time reasons scanned stocks did not pass the technical checks:
                           </p>
                         </div>
 

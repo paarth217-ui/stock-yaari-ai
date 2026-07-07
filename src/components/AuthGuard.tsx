@@ -58,9 +58,20 @@ export default function AuthGuard({ children }: { children: ReactNode }) {
     );
   }
 
+  if (screen === "register") {
+    return (
+      <FinPulseLoginExperience
+        mode="register"
+        onForgot={() => navigateAuth("forgot")}
+        onRegister={() => navigateAuth("register")}
+        onLogin={() => navigateAuth("login")}
+      />
+    );
+  }
+
   const stats = [
     { value: "2200+", label: "Stocks Scanned Daily" },
-    { value: "98%+", label: "Signal Accuracy" },
+    { value: "LIVE", label: "Signal Tracking" },
     { value: "50+", label: "Indicators Analysed" },
     { value: "24/7", label: "AI Monitoring" }
   ];

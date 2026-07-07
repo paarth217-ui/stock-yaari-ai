@@ -21,7 +21,7 @@ export default function MarketIndicesHeader({ summary, loading, onRefresh }: Pro
             <TrendingUp size={16} className="text-black" />
           </div>
           <h1 className="text-md font-bold tracking-tight text-white flex items-center gap-2 font-sans">
-            STOCK YAARI <span className="text-[#00D4FF] text-[10px] font-mono px-1.5 py-0.5 border border-[#00D4FF]/30 bg-[#00D4FF]/10 rounded shadow-[0_0_8px_rgba(0,212,255,0.08)]">PRO AI</span>
+            FINPULSE <span className="text-[#00D4FF] text-[10px] font-mono px-1.5 py-0.5 border border-[#00D4FF]/30 bg-[#00D4FF]/10 rounded shadow-[0_0_8px_rgba(0,212,255,0.08)]">PRO AI</span>
           </h1>
         </div>
 
