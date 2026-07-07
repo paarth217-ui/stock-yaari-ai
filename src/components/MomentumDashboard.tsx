@@ -1,4 +1,5 @@
 import { useState, useEffect } from "react";
+import { apiFetch } from "../lib/api";
 import { 
   TrendingUp, X, RefreshCw, Sparkles, Activity, ShieldCheck, 
   HelpCircle, Eye, Plus, CheckCircle, Search, AlertCircle,
@@ -167,7 +168,7 @@ export default function MomentumDashboard({
   const fetchMomentumData = async () => {
     try {
       setLoading(true);
-      const res = await fetch("/api/momentum-stocks");
+      const res = await apiFetch("/api/momentum-stocks");
       if (!res.ok) {
         const failure = await res.json().catch(() => null);
         throw new Error(failure?.error || "Momentum scanner API failed");

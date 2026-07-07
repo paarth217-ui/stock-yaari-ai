@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { ArrowDown, ArrowUp, LoaderCircle, X } from "lucide-react";
 import { useAuth } from "../../auth/AuthContext";
+import { apiFetch } from "../../lib/api";
 
 export type PaperOrderDirection = "BUY" | "SHORT";
 export type PaperProductType = "DELIVERY" | "INTRADAY";
@@ -72,12 +73,12 @@ export default function PaperOrderModal({
     setLivePrice(initialPrice);
 
     Promise.allSettled([
-      fetch(`/api/stock/${encodeURIComponent(symbol)}?timeframe=1D`, { credentials: "same-origin" }).then(async response => {
+      apiFetch(`/api/stock/${encodeURIComponent(symbol)}?timeframe=1D`, { credentials: "same-origin" }).then(async response => {
         const body = await response.json();
         if (!response.ok) throw new Error(body?.error || "Live price unavailable");
         return Number(body.currentPrice ?? body.close);
       }),
-      fetch("/api/orders/wallet", { credentials: "same-origin" }).then(response => parseJsonResponse<{ wallet: WalletSnapshot }>(response))
+      apiFetch("/api/orders/wallet", { credentials: "same-origin" }).then(response => parseJsonResponse<{ wallet: WalletSnapshot }>(response))
     ])
       .then(results => {
         if (cancelled) return;
@@ -136,7 +137,7 @@ export default function PaperOrderModal({
     setSubmitting(true);
     setError(null);
     try {
-      const response = await fetch("/api/orders", {
+      const response = await apiFetch("/api/orders", {
         method: "POST",
         credentials: "same-origin",
         headers: {

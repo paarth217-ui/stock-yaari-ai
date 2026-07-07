@@ -1,4 +1,5 @@
 import { createContext, ReactNode, useContext, useEffect, useMemo, useState } from "react";
+import { apiFetch } from "../lib/api";
 
 export type ClientAuthUser = {
   id: string;
@@ -79,7 +80,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [csrfToken, setCsrfToken] = useState(() => localStorage.getItem(AUTH_CSRF_KEY) || "");
 
   const refreshMe = async () => {
-    const me = await fetch("/api/auth/me", { credentials: "same-origin" });
+    const me = await apiFetch("/api/auth/me", { credentials: "same-origin" });
     if (me.ok) {
       const data = await me.json() as { user: ClientAuthUser };
       const nextCsrfToken = readCookie("stockyaari_csrf");
@@ -88,7 +89,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       persistAuthSession(data.user, nextCsrfToken);
       return true;
     }
-    const refresh = await fetch("/api/auth/refresh", { method: "POST", credentials: "same-origin" });
+    const refresh = await apiFetch("/api/auth/refresh", { method: "POST", credentials: "same-origin" });
     if (!refresh.ok) return false;
     const data = await refresh.json() as { user: ClientAuthUser; csrfToken: string };
     const nextCsrfToken = data.csrfToken || readCookie("stockyaari_csrf");
@@ -114,7 +115,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     loading,
     csrfToken,
     async login(email, password, rememberMe) {
-      const data = await parseJsonResponse<{ user: ClientAuthUser; csrfToken: string }>(await fetch("/api/auth/login", {
+      const data = await parseJsonResponse<{ user: ClientAuthUser; csrfToken: string }>(await apiFetch("/api/auth/login", {
         method: "POST",
         credentials: "same-origin",
         headers: { "Content-Type": "application/json" },
@@ -126,7 +127,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       persistAuthSession(data.user, nextCsrfToken);
     },
     async register(input) {
-      const data = await parseJsonResponse<{ verificationToken?: string }>(await fetch("/api/auth/register", {
+      const data = await parseJsonResponse<{ verificationToken?: string }>(await apiFetch("/api/auth/register", {
         method: "POST",
         credentials: "same-origin",
         headers: { "Content-Type": "application/json" },
@@ -135,7 +136,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       return data.verificationToken;
     },
     async verifyEmail(token) {
-      await parseJsonResponse(await fetch("/api/auth/verify-email", {
+      await parseJsonResponse(await apiFetch("/api/auth/verify-email", {
         method: "POST",
         credentials: "same-origin",
         headers: { "Content-Type": "application/json" },
@@ -143,7 +144,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       }));
     },
     async requestPasswordReset(email) {
-      const data = await parseJsonResponse<{ resetToken?: string }>(await fetch("/api/auth/forgot-password", {
+      const data = await parseJsonResponse<{ resetToken?: string }>(await apiFetch("/api/auth/forgot-password", {
         method: "POST",
         credentials: "same-origin",
         headers: { "Content-Type": "application/json" },
@@ -152,7 +153,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       return data.resetToken;
     },
     async resetPassword(token, password, confirmPassword) {
-      await parseJsonResponse(await fetch("/api/auth/reset-password", {
+      await parseJsonResponse(await apiFetch("/api/auth/reset-password", {
         method: "POST",
         credentials: "same-origin",
         headers: { "Content-Type": "application/json" },
@@ -161,7 +162,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     },
     async logout() {
       try {
-        await fetch("/api/auth/logout", {
+        await apiFetch("/api/auth/logout", {
           method: "POST",
           credentials: "same-origin",
           headers: { "x-csrf-token": csrfToken || readCookie("stockyaari_csrf") }
@@ -175,7 +176,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     },
     async logoutAllDevices() {
       try {
-        await fetch("/api/auth/logout-all", {
+        await apiFetch("/api/auth/logout-all", {
           method: "POST",
           credentials: "same-origin",
           headers: { "x-csrf-token": csrfToken || readCookie("stockyaari_csrf") }

@@ -2,6 +2,7 @@ import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { StockData, MarketSummary, AIAnalysis, Holding, PaperTransaction, AISignalLog, EquityCurvePoint } from "./types";
 import { X, Zap } from "lucide-react";
 import { calculatePartialSell } from "./services/positionMath";
+import { apiFetch } from "./lib/api";
 
 const PremiumStockIntelligence = lazy(() => import("./components/PremiumStockIntelligence"));
 
@@ -339,7 +340,7 @@ export default function App() {
   const fetchMarketIndices = async () => {
     try {
       setLoadingIndices(true);
-      const res = await fetch("/api/market-status");
+      const res = await apiFetch("/api/market-status");
       if (!res.ok) throw new Error("Index response not healthy");
       const data = await res.json();
       setMarketSummary(data);
@@ -363,7 +364,7 @@ export default function App() {
       setErrorStatus(null);
       
       const query = activeList.join(",");
-      const res = await fetch(`/api/stocks?tickers=${encodeURIComponent(query)}`);
+      const res = await apiFetch(`/api/stocks?tickers=${encodeURIComponent(query)}`);
       if (!res.ok) throw new Error("Stats endpoint failed");
       const data: StockData[] = await res.json();
       setStocksData(prev => {
@@ -383,7 +384,7 @@ export default function App() {
   };
 
   const fetchAnalysis = async (stock: StockData) => {
-    const res = await fetch("/api/analyze", {
+    const res = await apiFetch("/api/analyze", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -407,7 +408,7 @@ export default function App() {
     const cached = newsData[ticker];
     if (cached && Date.now() - cached.fetchedAt < NEWS_CACHE_TTL_MS) return cached;
 
-    const res = await fetch(`/api/live-news/${encodeURIComponent(ticker)}`);
+    const res = await apiFetch(`/api/live-news/${encodeURIComponent(ticker)}`);
     if (!res.ok) throw new Error("News failed");
     return await res.json() as NewsResult;
   };
@@ -443,7 +444,7 @@ export default function App() {
     try {
       setLoadingStocks(true);
       setErrorStatus(null);
-      const res = await fetch(`/api/stocks?tickers=${encodeURIComponent(ticker)}`);
+      const res = await apiFetch(`/api/stocks?tickers=${encodeURIComponent(ticker)}`);
       if (!res.ok) throw new Error("Single-stock stats endpoint failed");
       const data: StockData[] = await res.json();
       const stock = data[0];

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { LoaderCircle, RefreshCw, XCircle } from "lucide-react";
 import { useAuth } from "../auth/AuthContext";
+import { apiFetch } from "../lib/api";
 
 type TradeOrder = {
   id: string;
@@ -42,7 +43,7 @@ export default function PendingOrdersPanel({ refreshKey = 0 }: { refreshKey?: nu
   const loadOrders = useCallback(async (quiet = false) => {
     if (!quiet) setLoading(true);
     try {
-      const data = await parseJsonResponse<OrdersResponse>(await fetch("/api/orders", { credentials: "same-origin" }));
+      const data = await parseJsonResponse<OrdersResponse>(await apiFetch("/api/orders", { credentials: "same-origin" }));
       setOrders(data.orders || []);
       setError(null);
     } catch (loadError) {
@@ -64,7 +65,7 @@ export default function PendingOrdersPanel({ refreshKey = 0 }: { refreshKey?: nu
   const cancelOrder = async (orderId: string) => {
     setBusyId(orderId);
     try {
-      await parseJsonResponse(await fetch(`/api/orders/${encodeURIComponent(orderId)}`, {
+      await parseJsonResponse(await apiFetch(`/api/orders/${encodeURIComponent(orderId)}`, {
         method: "DELETE",
         credentials: "same-origin",
         headers: { "x-csrf-token": auth.csrfToken }

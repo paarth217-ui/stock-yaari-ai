@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { Clock3, LoaderCircle, RefreshCw, RotateCcw, WalletCards } from "lucide-react";
 import { useAuth } from "../../auth/AuthContext";
 import PendingOrdersPanel from "../../components/PendingOrdersPanel";
+import { apiFetch } from "../../lib/api";
 
 type Portfolio = { id: string; shared_cash_balance?: string | number; virtual_balance: string | number; leverage: string | number };
 export type PaperUiPosition = {
@@ -83,7 +84,7 @@ export default function PaperTradingPage({ sharedCash, onSharedCashChange, refre
     if (!quiet) setLoading(true);
     try {
       const body = await parseJsonResponse<{ portfolio: Portfolio; openPositions: PaperUiPosition[]; todayTrades: PaperUiTrade[] }>(
-        await fetch("/api/paper/portfolio", { credentials: "same-origin" })
+        await apiFetch("/api/paper/portfolio", { credentials: "same-origin" })
       );
       setPortfolio(body.portfolio);
       setPositions(body.openPositions || []);
@@ -104,7 +105,7 @@ export default function PaperTradingPage({ sharedCash, onSharedCashChange, refre
   const updatePnl = useCallback(async () => {
     try {
       const body = await parseJsonResponse<{ positions: PaperUiPosition[] }>(
-        await fetch("/api/paper/pnl/update", { credentials: "same-origin" })
+        await apiFetch("/api/paper/pnl/update", { credentials: "same-origin" })
       );
       setPositions(body.positions || []);
     } catch (pollError) {
@@ -141,7 +142,7 @@ export default function PaperTradingPage({ sharedCash, onSharedCashChange, refre
     }
     setBusySymbol(position.symbol);
     try {
-      await parseJsonResponse(await fetch("/api/paper/order", {
+      await parseJsonResponse(await apiFetch("/api/paper/order", {
         method: "POST",
         credentials: "same-origin",
         headers: { "Content-Type": "application/json", "x-csrf-token": auth.csrfToken },
@@ -161,7 +162,7 @@ export default function PaperTradingPage({ sharedCash, onSharedCashChange, refre
 
   const resetPortfolio = async () => {
     try {
-      const body = await parseJsonResponse<{ portfolio: Portfolio }>(await fetch("/api/paper/reset", {
+      const body = await parseJsonResponse<{ portfolio: Portfolio }>(await apiFetch("/api/paper/reset", {
         method: "POST",
         credentials: "same-origin",
         headers: { "Content-Type": "application/json", "x-csrf-token": auth.csrfToken }

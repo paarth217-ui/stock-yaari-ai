@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef } from "react";
 import { Search, Loader2, X, AlertCircle, Globe, Zap } from "lucide-react";
+import { apiFetch } from "../lib/api";
 
 interface SearchSuggestion {
   symbol: string;
@@ -56,7 +57,7 @@ export default function StockSearchBar({ onSelectTicker, watchlist, onAddWatchli
         setSearchErrorLocal(null);
         onSearchError(null);
 
-        const response = await fetch(`/api/search?q=${encodeURIComponent(query)}`);
+        const response = await apiFetch(`/api/search?q=${encodeURIComponent(query)}`);
         if (!response.ok) throw new Error("Search suggestions failed");
         const matches: SearchSuggestion[] = await response.json();
         setSuggestions(matches);
@@ -90,7 +91,7 @@ export default function StockSearchBar({ onSelectTicker, watchlist, onAddWatchli
     onSearchError(null);
 
     try {
-      const response = await fetch(`/api/stocks?tickers=${encodeURIComponent(cleanTicker)}`);
+      const response = await apiFetch(`/api/stocks?tickers=${encodeURIComponent(cleanTicker)}`);
       if (!response.ok) throw new Error("Ticker not supported");
       
       const data = await response.json();

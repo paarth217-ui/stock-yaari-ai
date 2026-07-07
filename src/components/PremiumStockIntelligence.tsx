@@ -29,6 +29,7 @@ import {
   Zap
 } from "lucide-react";
 import { Holding, MarketSummary, ScannerPerformanceSummary, ScannerPrediction, StockData } from "../types";
+import { apiFetch } from "../lib/api";
 import { useAuth } from "../auth/AuthContext";
 import PaperOrderModal, { PaperOrderDirection, PaperProductType } from "./paperTrading/PaperOrderModal";
 import PaperTradingPage, { PaperUiPosition, PaperUiTrade } from "../pages/PaperTrading";
@@ -1532,7 +1533,7 @@ function PriceChart({ stock }: { stock: StockData }) {
           setChartLoading(false);
           return;
         }
-        const response = await fetch(`/api/stock-detail?ticker=${encodeURIComponent(stock.ticker)}&timeframe=${timeframe}`);
+        const response = await apiFetch(`/api/stock-detail?ticker=${encodeURIComponent(stock.ticker)}&timeframe=${timeframe}`);
         if (!response.ok) {
           const failure = await response.json().catch(() => null);
           throw new Error(failure?.error || "Live chart fetch failed");
@@ -2093,7 +2094,7 @@ export default function PremiumStockIntelligence({
     const requestId = ++searchRequestRef.current;
     const timeoutId = window.setTimeout(async () => {
       try {
-        const response = await fetch(`/api/search?q=${encodeURIComponent(search)}`);
+        const response = await apiFetch(`/api/search?q=${encodeURIComponent(search)}`);
         if (!response.ok) throw new Error("Search suggestions failed");
         const matches = await response.json() as HeaderSearchSuggestion[];
         if (requestId !== searchRequestRef.current) return;
@@ -2118,7 +2119,7 @@ export default function PremiumStockIntelligence({
       setScannerError(null);
       const mergedUserTickers = Array.from(new Set([...watchlist, ...userTickers]));
       const userTickersParam = encodeURIComponent(mergedUserTickers.join(","));
-      const res = await fetch(`/api/momentum-stocks?userTickers=${userTickersParam}`);
+      const res = await apiFetch(`/api/momentum-stocks?userTickers=${userTickersParam}`);
       if (!res.ok) {
         const failure = await res.json().catch(() => null);
         throw new Error(failure?.error || "Momentum scanner API failed");
@@ -2142,9 +2143,9 @@ export default function PremiumStockIntelligence({
     setScannerPerformanceError(null);
     try {
       const [summaryResult, openResult, completedResult] = await Promise.all([
-        fetch("/api/scanner-performance/summary"),
-        fetch("/api/scanner-predictions/open"),
-        fetch("/api/scanner-predictions/completed")
+        apiFetch("/api/scanner-performance/summary"),
+        apiFetch("/api/scanner-predictions/open"),
+        apiFetch("/api/scanner-predictions/completed")
       ]);
       if (!summaryResult.ok) throw new Error("Scanner performance summary unavailable");
       const summary = await summaryResult.json() as ScannerPerformanceSummary;
@@ -2164,7 +2165,7 @@ export default function PremiumStockIntelligence({
     setScannerEvaluationLoading(true);
     setScannerPerformanceError(null);
     try {
-      const response = await fetch("/api/scanner-predictions/evaluate", { method: "POST" });
+      const response = await apiFetch("/api/scanner-predictions/evaluate", { method: "POST" });
       if (!response.ok) {
         const failure = await response.json().catch(() => null);
         throw new Error(failure?.error || "Prediction evaluation failed");
@@ -2216,7 +2217,7 @@ export default function PremiumStockIntelligence({
     const fetchSectorHeatmap = async () => {
       try {
         setSectorHeatmapLoading(true);
-        const response = await fetch(`/api/markets/heatmap?period=${sectorPeriod}`);
+        const response = await apiFetch(`/api/markets/heatmap?period=${sectorPeriod}`);
         if (!response.ok) throw new Error("Sector heatmap request failed");
         const data = await response.json() as SectorHeatmapResponse;
         if (!cancelled) setSectorHeatmapData(data);
@@ -2535,7 +2536,7 @@ export default function PremiumStockIntelligence({
     if (dashboardPreviewStock && tickersMatch(dashboardPreviewStock.ticker, dashboardFocusPick.ticker)) return;
 
     let cancelled = false;
-    fetch(`/api/stock-detail?ticker=${encodeURIComponent(dashboardFocusPick.ticker)}&timeframe=3M`)
+    apiFetch(`/api/stock-detail?ticker=${encodeURIComponent(dashboardFocusPick.ticker)}&timeframe=3M`)
       .then(response => {
         if (!response.ok) throw new Error("Dashboard detail fetch failed");
         return response.json() as Promise<StockData>;
