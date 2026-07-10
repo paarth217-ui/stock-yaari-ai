@@ -92,9 +92,11 @@ export async function registerUser(input: { fullName: string; email: string; pas
       await bcrypt.hash(input.password, BCRYPT_ROUNDS)
     );
     await revokeUserTokens(existing.userId);
+    const authUser = toAuthUser(user);
     return {
-      user: toAuthUser(user),
-      verificationToken: undefined
+      user: authUser,
+      accessToken: signAccessToken(authUser),
+      refreshToken: await createRefreshToken(authUser, meta)
     };
   }
   if (existing) throw new Error("Email is already registered");
@@ -107,16 +109,16 @@ export async function registerUser(input: { fullName: string; email: string; pas
     emailNormalized: email,
     passwordHash: await bcrypt.hash(input.password, BCRYPT_ROUNDS),
     role: "USER",
-    isVerified: shouldAutoVerifyDevUser(),
+    isVerified: true,
     createdAt: nowIso()
   };
 
   await createUserWithPortfolio(user, STARTING_BALANCE);
-  const verificationToken = await createVerificationToken(userId);
-  if (!user.isVerified) await sendAuthEmail("verification", user.email, verificationToken);
+  const authUser = toAuthUser(user);
   return {
-    user: toAuthUser(user),
-    verificationToken: process.env.NODE_ENV === "production" ? undefined : verificationToken
+    user: authUser,
+    accessToken: signAccessToken(authUser),
+    refreshToken: await createRefreshToken(authUser, meta)
   };
 }
 
@@ -131,7 +133,6 @@ export async function loginUser(input: { email: string; password: string }, meta
   const email = input.email.trim().toLowerCase();
   const row = await getUserByEmail(email);
   if (!row || !(await bcrypt.compare(input.password, row.passwordHash))) throw new Error("Invalid email or password");
-  if (!row.isVerified) throw new Error("Please verify your email before logging in");
   await updateUserLastLogin(row.userId);
   const user = toAuthUser({ ...row, lastLoginAt: nowIso() });
   return {
@@ -149,7 +150,7 @@ export async function refreshSession(refreshToken: string, meta: ClientRequestMe
     throw new Error("Refresh token is invalid or expired");
   }
   const row = await getUserItem(payload.sub);
-  if (!row || !row.isVerified) throw new Error("User session is no longer valid");
+  if (!row) throw new Error("User session is no longer valid");
   await revokeAuthToken(hashed);
   const user = toAuthUser(row);
   return {

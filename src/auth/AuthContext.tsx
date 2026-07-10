@@ -13,7 +13,7 @@ type AuthContextValue = {
   loading: boolean;
   csrfToken: string;
   login: (email: string, password: string, rememberMe: boolean) => Promise<void>;
-  register: (input: { fullName: string; email: string; password: string; confirmPassword: string }) => Promise<string | undefined>;
+  register: (input: { fullName: string; email: string; password: string; confirmPassword: string }) => Promise<void>;
   verifyEmail: (token: string) => Promise<void>;
   requestPasswordReset: (email: string) => Promise<string | undefined>;
   resetPassword: (token: string, password: string, confirmPassword: string) => Promise<void>;
@@ -152,13 +152,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       persistAuthSession(data.user, nextCsrfToken);
     },
     async register(input) {
-      const data = await parseJsonResponse<{ verificationToken?: string }>(await fetch("/api/auth/register", {
+      const data = await parseJsonResponse<{ user: ClientAuthUser; csrfToken: string }>(await fetch("/api/auth/register", {
         method: "POST",
         credentials: "same-origin",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(input)
       }));
-      return data.verificationToken;
+      const nextCsrfToken = data.csrfToken || readCookie(CSRF_COOKIE) || readCookie(LEGACY_CSRF_COOKIE);
+      setUser(data.user);
+      setCsrfToken(nextCsrfToken);
+      persistAuthSession(data.user, nextCsrfToken);
     },
     async verifyEmail(token) {
       await parseJsonResponse(await fetch("/api/auth/verify-email", {

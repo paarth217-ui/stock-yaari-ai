@@ -17,14 +17,8 @@ export default function RegisterForm({ onLogin }: { onLogin: () => void }) {
     setMessage("");
     setLoading(true);
     try {
-      const devToken = await auth.register({ fullName, email, password, confirmPassword });
-      if (devToken) {
-        await auth.verifyEmail(devToken);
-        await auth.login(email, password, true);
-        setMessage("Account created and verified. Signing you in...");
-      } else {
-        setMessage("Account created. Check your email to verify your account.");
-      }
+      await auth.register({ fullName, email, password, confirmPassword });
+      setMessage("Account created. Signing you in...");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Registration failed");
     } finally {

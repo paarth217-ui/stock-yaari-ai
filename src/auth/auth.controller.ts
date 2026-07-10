@@ -99,16 +99,8 @@ export async function registerController(req: Request, res: Response) {
   try {
     const parsed = registerSchema.parse(req.body);
     const result = await registerUser(parsed, requestMeta(req));
-    const payload: { user: typeof result.user; message: string; verificationToken?: string } = {
-      user: result.user,
-      message: "Registration successful. Please verify your email before login."
-    };
-    if (process.env.NODE_ENV !== "production") {
-      payload.verificationToken = result.verificationToken;
-    }
-    return res.status(201).json({
-      ...payload
-    });
+    const csrfToken = setAuthCookies(res, result.accessToken, result.refreshToken);
+    return res.status(201).json({ user: result.user, csrfToken });
   } catch (error) {
     return sendError(res, error);
   }

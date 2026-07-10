@@ -24,7 +24,7 @@ export async function requireAuth(req: Request, res: Response, next: NextFunctio
 
     const payload = verifyAccessToken(token);
     const user = await getUserById(payload.sub);
-    if (!user || !user.isVerified) return res.status(401).json({ error: "Authentication required" });
+    if (!user) return res.status(401).json({ error: "Authentication required" });
     req.user = user;
     return next();
   } catch (error) {
